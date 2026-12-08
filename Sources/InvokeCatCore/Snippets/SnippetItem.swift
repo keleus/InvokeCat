@@ -1,0 +1,292 @@
+import CryptoKit
+import Foundation
+import IOKit
+
+public struct SnippetItem: Identifiable, Codable, Equatable, Hashable, Sendable {
+    public let id: UUID
+    public var title: String
+    public var keyword: String
+    public var content: String
+    public var isSensitive: Bool
+    public var isPinned: Bool
+    public var useCount: Int
+    public var updatedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        title: String,
+        keyword: String = "",
+        content: String,
+        isSensitive: Bool = true,
+        isPinned: Bool = false,
+        useCount: Int = 0,
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.title = title
+        self.keyword = keyword
+        self.content = content
+        self.isSensitive = isSensitive
+        self.isPinned = isPinned
+        self.useCount = useCount
+        self.updatedAt = updatedAt
+    }
+
+    public var displayTitle: String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        if isSensitive { return "加密条目" }
+        let singleLine = content
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\n", with: " ")
+        return singleLine.isEmpty ? "未命名常用词" : String(singleLine.prefix(40))
+    }
+
+    public var singleLineContent: String {
+        content
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\n", with: " ↵ ")
+            .replacingOccurrences(of: "\r", with: "")
+    }
+
+    /// Returns a masked summary for sensitive values (e.g. bank cards, API keys) like `sk-•••••••8f2a`.
+    public var maskedPreview: String {
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isSensitive else { return singleLineContent }
+        guard trimmed.count > 6 else { return String(repeating: "•", count: max(4, trimmed.count)) }
+        let prefix = String(trimmed.prefix(3))
+        let suffix = String(trimmed.suffix(4))
+        return "\(prefix)••••••••\(suffix)"
+    }
+
+    /// Computes fuzzy/pinyin relevance score against `query`, or nil if it doesn't match.
+    public func matchScore(for query: String) -> Int? {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return nil }
+        let lowerQ = q.lowercased()
+
+        let trimmedKw = keyword.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !trimmedKw.isEmpty {
+            if trimmedKw == lowerQ { return 1200 }
+            if trimmedKw.hasPrefix(lowerQ) { return 950 }
+        }
+
+        let titlePinyin = FuzzyMatcher.pinyinForms(for: title)
+        let candidates: [(String, Int)] = [
+            (keyword, 80),
+            (title, 50),
+            (titlePinyin.full, 20),
+            (titlePinyin.initials, 30),
+            (isSensitive ? "" : content, -80)
+        ]
+
+        var best: Int?
+        for (candidate, bonus) in candidates where !candidate.isEmpty {
+            if let s = FuzzyMatcher.score(query: q, candidate: candidate) {
+                let adjusted = s + bonus
+                if best == nil || adjusted > best! {
+                    best = adjusted
+                }
+            }
+        }
+        return best
+    }
+}
+
+/// Hardware-bound AES-256-GCM encryption for the local Snippets Vault.
+public enum SnippetVaultCrypto {
+    private static let infoData = Data("InvokeCat-Snippets-Vault-AES256GCM-v1".utf8)
+
+    public static func hardwareUUID() -> String {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPlatformExpertDevice"))
+        guard service != 0 else { return Host.current().localizedName ?? "mac-local" }
+        defer { IOObjectRelease(service) }
+        if let prop = IORegistryEntryCreateCFProperty(service, "IOPlatformUUID" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? String {
+            return prop
+        }
+        return Host.current().localizedName ?? "mac-local"
+    }
+
+    public static func deriveKey(salt: Data, deviceSecret: String? = nil) -> SymmetricKey {
+        let secret = deviceSecret ?? "\(hardwareUUID()):\(NSUserName())"
+        let inputKey = SymmetricKey(data: Data(secret.utf8))
+        return HKDF<SHA256>.deriveKey(
+            inputKeyMaterial: inputKey,
+            salt: salt,
+            info: infoData,
+            outputByteCount: 32
+        )
+    }
+
+    public static func encrypt(_ plaintext: Data, using key: SymmetricKey) throws -> Data {
+        let sealed = try AES.GCM.seal(plaintext, using: key)
+        guard let combined = sealed.combined else {
+            throw NSError(domain: "SnippetVaultCrypto", code: -1, userInfo: [
+                NSLocalizedDescriptionKey: "AES-GCM 封装失败"
+            ])
+        }
+        return combined
+    }
+
+    public static func decrypt(_ ciphertext: Data, using key: SymmetricKey) throws -> Data {
+        let box = try AES.GCM.SealedBox(combined: ciphertext)
+        return try AES.GCM.open(box, using: key)
+    }
+
+    public static func randomSalt(bytes: Int = 32) -> Data {
+        var buffer = [UInt8](repeating: 0, count: bytes)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes, &buffer)
+        return Data(buffer)
+    }
+}
+
+public final class SnippetStore: ObservableObject {
+    public static let shared = SnippetStore()
+
+    @Published public private(set) var items: [SnippetItem] = []
+
+    private let vaultURL: URL
+    private let saltURL: URL
+    private let deviceSecretOverride: String?
+
+    public init(vaultURL: URL? = nil, saltURL: URL? = nil, deviceSecretOverride: String? = nil) {
+        let base = AppSettingsStore.appSupportDirectory
+        self.vaultURL = vaultURL ?? base.appendingPathComponent("snippets.vault")
+        self.saltURL = saltURL ?? base.appendingPathComponent("vault.salt")
+        self.deviceSecretOverride = deviceSecretOverride
+        load()
+    }
+
+    public func search(query: String) -> [SnippetItem] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return sortedItems()
+        }
+
+        var scored: [(SnippetItem, Int)] = []
+        for item in items {
+            if let score = item.matchScore(for: trimmed) {
+                let usageBoost = min(120, item.useCount * 12) + (item.isPinned ? 60 : 0)
+                scored.append((item, score + usageBoost))
+            }
+        }
+        return scored
+            .sorted { lhs, rhs in
+                if lhs.1 != rhs.1 { return lhs.1 > rhs.1 }
+                return lhs.0.updatedAt > rhs.0.updatedAt
+            }
+            .map { $0.0 }
+    }
+
+    @discardableResult
+    public func add(
+        title: String,
+        keyword: String = "",
+        content: String,
+        isSensitive: Bool = true,
+        isPinned: Bool = false
+    ) -> SnippetItem {
+        let item = SnippetItem(
+            title: title.trimmingCharacters(in: .whitespacesAndNewlines),
+            keyword: keyword.trimmingCharacters(in: .whitespacesAndNewlines),
+            content: content,
+            isSensitive: isSensitive,
+            isPinned: isPinned,
+            useCount: 0,
+            updatedAt: Date()
+        )
+        items.insert(item, at: 0)
+        items = sortedItems()
+        save()
+        return item
+    }
+
+    public func update(_ updated: SnippetItem) {
+        guard let idx = items.firstIndex(where: { $0.id == updated.id }) else { return }
+        var copy = updated
+        copy.title = copy.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        copy.keyword = copy.keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        copy.updatedAt = Date()
+        items[idx] = copy
+        items = sortedItems()
+        save()
+    }
+
+    public func togglePin(_ item: SnippetItem) {
+        guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
+        items[idx].isPinned.toggle()
+        items = sortedItems()
+        save()
+    }
+
+    public func recordUsage(_ item: SnippetItem) {
+        guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
+        items[idx].useCount += 1
+        items[idx].updatedAt = Date()
+        items = sortedItems()
+        save()
+    }
+
+    public func delete(_ item: SnippetItem) {
+        items.removeAll { $0.id == item.id }
+        save()
+    }
+
+    private func sortedItems() -> [SnippetItem] {
+        items.sorted { lhs, rhs in
+            if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
+            if lhs.useCount != rhs.useCount { return lhs.useCount > rhs.useCount }
+            return lhs.updatedAt > rhs.updatedAt
+        }
+    }
+
+    private func loadOrCreateKey() -> SymmetricKey {
+        let fm = FileManager.default
+        let salt: Data
+        if fm.fileExists(atPath: saltURL.path), let existing = try? Data(contentsOf: saltURL), existing.count >= 16 {
+            salt = existing
+        } else {
+            salt = SnippetVaultCrypto.randomSalt(bytes: 32)
+            let dir = saltURL.deletingLastPathComponent()
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            try? salt.write(to: saltURL, options: .atomic)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: saltURL.path)
+        }
+        return SnippetVaultCrypto.deriveKey(salt: salt, deviceSecret: deviceSecretOverride)
+    }
+
+    public func load() {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: vaultURL.path),
+              let encrypted = try? Data(contentsOf: vaultURL) else {
+            return
+        }
+        let key = loadOrCreateKey()
+        guard let plaintext = try? SnippetVaultCrypto.decrypt(encrypted, using: key),
+              let decoded = try? JSONDecoder().decode([SnippetItem].self, from: plaintext) else {
+            NSLog("[InvokeCat] Failed to decrypt snippets vault")
+            return
+        }
+        items = decoded.sorted { lhs, rhs in
+            if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
+            if lhs.useCount != rhs.useCount { return lhs.useCount > rhs.useCount }
+            return lhs.updatedAt > rhs.updatedAt
+        }
+    }
+
+    public func save() {
+        do {
+            let encoder = JSONEncoder()
+            let plaintext = try encoder.encode(items)
+            let key = loadOrCreateKey()
+            let encrypted = try SnippetVaultCrypto.encrypt(plaintext, using: key)
+
+            let dir = vaultURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try encrypted.write(to: vaultURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: vaultURL.path)
+        } catch {
+            NSLog("[InvokeCat] Failed to save encrypted snippets vault: \(error)")
+        }
+    }
+}

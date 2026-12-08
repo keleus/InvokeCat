@@ -1,0 +1,1290 @@
+import AppKit
+import Combine
+import InvokeCatCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
+    case general
+    case snippets
+    case selection
+    case translation
+    case clipboard
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .general: return "通用"
+        case .snippets: return "常用词"
+        case .selection: return "划词"
+        case .translation: return "翻译渠道"
+        case .clipboard: return "剪切板"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .general: return "全局快捷键、默认语言与独立 Helper 权限"
+        case .snippets: return "本地 AES-256-GCM 加密存储银行卡、API Key 与备忘，主启动器可直接搜索"
+        case .selection: return "触发方式（悬停 / 点击 / 鼠标长按 / 快捷键）与按应用禁用"
+        case .translation: return "管理内置词典、Bilibili、Google 与自定义多大模型渠道"
+        case .clipboard: return "历史记录容量、自动粘贴、图片 OCR 与数据管理"
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .general: return "gearshape"
+        case .snippets: return "lock.shield"
+        case .selection: return "cursorarrow.click.2"
+        case .translation: return "character.book.closed"
+        case .clipboard: return "doc.on.clipboard"
+        }
+    }
+
+    var activeIconName: String {
+        switch self {
+        case .general: return "gearshape.fill"
+        case .snippets: return "lock.shield.fill"
+        case .selection: return "cursorarrow.click.2"
+        case .translation: return "character.book.closed.fill"
+        case .clipboard: return "doc.on.clipboard.fill"
+        }
+    }
+}
+
+struct SettingsView: View {
+    @ObservedObject var store = AppSettingsStore.shared
+    @ObservedObject var appSearch = AppSearchService.shared
+    @ObservedObject var helper = HelperManager.shared
+    @ObservedObject var snippetStore = SnippetStore.shared
+    @Binding var selectedTab: SettingsTab
+    let onHotKeysChanged: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var launchAtLogin = AccessibilityHelper.isLaunchAtLoginEnabled
+    @State private var newExcludedBundleID = ""
+    @State private var expandedChannelID: UUID?
+    @State private var testingChannelID: UUID?
+    @State private var channelTestResults: [UUID: String] = [:]
+
+    // Settings Snippets editor state
+    @State private var newSnippetTitle = ""
+    @State private var newSnippetKeyword = ""
+    @State private var newSnippetContent = ""
+    @State private var newSnippetSensitive = true
+    @State private var revealedSettingsSnippetIDs: Set<UUID> = []
+
+    private let permissionTimer = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
+
+    private var triggerModeBinding: Binding<SelectionTriggerMode> {
+        Binding(
+            get: { store.data.resolvedTriggerMode },
+            set: { newMode in
+                store.data.selectionTriggerMode = newMode
+                store.data.selectionHoverToTrigger = (newMode == .hoverIcon)
+                onHotKeysChanged()
+            }
+        )
+    }
+
+    private var mouseButtonBinding: Binding<SelectionMouseButton> {
+        Binding(
+            get: { store.data.resolvedSelectionMouseButton },
+            set: { store.data.selectionMouseButton = $0 }
+        )
+    }
+
+    private var longPressMsBinding: Binding<Int> {
+        Binding(
+            get: { store.data.resolvedSelectionLongPressMs },
+            set: { store.data.selectionLongPressMs = $0 }
+        )
+    }
+
+    private var selectionHotKeyBinding: Binding<HotKeyCombo> {
+        Binding(
+            get: { store.data.resolvedSelectionHotKey },
+            set: {
+                store.data.selectionHotKey = $0
+                onHotKeysChanged()
+            }
+        )
+    }
+
+    private var bilibiliEnabledBinding: Binding<Bool> {
+        Binding(
+            get: { store.data.resolvedBilibiliEnabled },
+            set: { store.data.bilibiliEnabled = $0 }
+        )
+    }
+
+    private var bilibiliModelBinding: Binding<BilibiliTranslateModel> {
+        Binding(
+            get: { store.data.resolvedBilibiliModel },
+            set: { store.data.bilibiliModel = $0 }
+        )
+    }
+
+    var body: some View {
+        let p = MD3Palette(colorScheme)
+        HStack(spacing: 0) {
+            navigationDrawer(p)
+                .frame(width: 184)
+
+            MD3VerticalDivider()
+
+            detailPane(p)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(minWidth: 680, minHeight: 520)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea()
+        .onReceive(permissionTimer) { _ in
+            helper.refreshState()
+        }
+    }
+
+    // MARK: - Material Design 3 Navigation Drawer
+
+    private func navigationDrawer(_ p: MD3Palette) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Spacer().frame(height: 44)
+
+            HStack(spacing: 9) {
+                ZStack {
+                    Circle()
+                        .fill(p.primaryContainer)
+                        .frame(width: 28, height: 28)
+                    Image(systemName: "cat.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(p.onPrimaryContainer)
+                }
+                Text("InvokeCat")
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(p.onSurface)
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 14)
+
+            ForEach(SettingsTab.allCases) { tab in
+                drawerItem(tab, p: p)
+            }
+
+            Spacer()
+
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(helper.isEffectiveAccessibilityReady ? p.success : p.warning)
+                    .frame(width: 7, height: 7)
+                Text(helper.isEffectiveAccessibilityReady ? "Helper 已就绪" : "Helper 待授权")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(helper.isEffectiveAccessibilityReady ? p.success : p.warning)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(
+                Capsule()
+                    .fill(helper.isEffectiveAccessibilityReady ? p.successContainer.opacity(0.6) : p.surfaceContainer)
+            )
+            .padding(.horizontal, 6)
+            .padding(.bottom, 14)
+        }
+        .padding(.horizontal, 10)
+        .frame(maxHeight: .infinity)
+        .background(p.surfaceContainerLow)
+    }
+
+    private func drawerItem(_ tab: SettingsTab, p: MD3Palette) -> some View {
+        let active = selectedTab == tab
+        return Button {
+            selectedTab = tab
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: active ? tab.activeIconName : tab.iconName)
+                    .font(.system(size: 13.5, weight: active ? .semibold : .regular))
+                    .foregroundStyle(active ? p.onSecondaryContainer : p.onSurfaceVariant)
+                    .frame(width: 20)
+
+                Text(tab.title)
+                    .font(.system(size: 13, weight: active ? .semibold : .regular))
+                    .foregroundStyle(active ? p.onSecondaryContainer : p.onSurfaceVariant)
+
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 36)
+            .background(
+                Capsule()
+                    .fill(active ? p.secondaryContainer : Color.clear)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Right Content Pane
+
+    private func detailPane(_ p: MD3Palette) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(selectedTab.title)
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(p.onSurface)
+                Text(selectedTab.subtitle)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(p.onSurfaceMuted)
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 26)
+            .padding(.bottom, 14)
+
+            MD3Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    switch selectedTab {
+                    case .general:
+                        generalContent(p)
+                    case .snippets:
+                        snippetsContent(p)
+                    case .selection:
+                        selectionContent(p)
+                    case .translation:
+                        translationContent(p)
+                    case .clipboard:
+                        clipboardContent(p)
+                    }
+                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 16)
+            }
+            .scrollIndicators(.never)
+        }
+        .background(p.surface)
+    }
+
+    // MARK: - General Content
+
+    private func generalContent(_ p: MD3Palette) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            MD3SettingsCard(title: "系统与语言", p: p) {
+                MD3SettingsRow(title: "目标翻译语言", p: p) {
+                    MD3Dropdown(
+                        selection: $store.data.targetLanguageOverride,
+                        options: [
+                            MD3DropdownOption("", title: "跟随系统（\(LanguageDetector.displayName(for: LanguageDetector.systemPreferredLanguageCode()))）"),
+                            MD3DropdownOption("zh-Hans", title: "简体中文"),
+                            MD3DropdownOption("zh-Hant", title: "繁体中文"),
+                            MD3DropdownOption("en", title: "英语"),
+                            MD3DropdownOption("ja", title: "日语"),
+                            MD3DropdownOption("ko", title: "韩语")
+                        ],
+                        width: 220
+                    )
+                }
+
+                MD3Divider()
+
+                MD3SettingsRow(title: "开机自动启动", subtitle: "登录 macOS 时静默驻留顶部菜单栏", p: p) {
+                    Toggle("", isOn: $launchAtLogin)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .tint(p.primary)
+                        .onChange(of: launchAtLogin) { _, enabled in
+                            AccessibilityHelper.setLaunchAtLogin(enabled)
+                        }
+                }
+            }
+
+            MD3SettingsCard(title: "全局快捷键", p: p) {
+                MD3SettingsRow(title: "呼出主启动器", p: p) {
+                    HotKeyRecorderButton(combo: $store.data.launcherHotKey) { _ in
+                        onHotKeysChanged()
+                    }
+                }
+
+                MD3Divider()
+
+                MD3SettingsRow(title: "呼出剪切板历史", p: p) {
+                    HotKeyRecorderButton(combo: $store.data.clipboardHotKey) { _ in
+                        onHotKeysChanged()
+                    }
+                }
+
+                MD3Divider()
+
+                HStack {
+                    Text("点击胶囊后按下新组合键即可修改，Esc 取消")
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.onSurfaceMuted)
+                    Spacer()
+                    Button("恢复默认") {
+                        store.data.launcherHotKey = .defaultLauncher
+                        store.data.clipboardHotKey = .defaultClipboard
+                        onHotKeysChanged()
+                    }
+                    .buttonStyle(MD3OutlinedButtonStyle())
+                }
+            }
+
+            MD3SettingsCard(title: "独立 Helper 与辅助功能权限", p: p) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(helper.isEffectiveAccessibilityReady ? p.successContainer : p.surfaceContainer)
+                            .frame(width: 34, height: 34)
+                        Image(systemName: helper.isEffectiveAccessibilityReady ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
+                            .font(.system(size: 14))
+                            .foregroundStyle(helper.isEffectiveAccessibilityReady ? p.success : p.warning)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(helper.isEffectiveAccessibilityReady ? "InvokeCatHelper 运行正常" : "需要安装并授权 InvokeCatHelper")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(p.onSurface)
+                        Text("独立驻留于本地目录，主程序后续更新无需重新授权。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.onSurfaceMuted)
+                    }
+
+                    Spacer()
+
+                    Button("安装 / 引导") {
+                        OnboardingWindowController.shared.show()
+                    }
+                    .buttonStyle(MD3TonalButtonStyle())
+                }
+
+                if helper.isInstalled {
+                    MD3Divider()
+                    HStack(spacing: 8) {
+                        Text(helper.isRunning ? "版本 v\(helper.helperVersion ?? "1.0") · 运行中" : "已安装 · 未运行")
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.onSurfaceMuted)
+                        Spacer()
+                        Button("在 Finder 显示") {
+                            helper.revealHelperInFinder()
+                        }
+                        .buttonStyle(MD3OutlinedButtonStyle())
+
+                        Button("重装 Helper") {
+                            helper.installAndStartHelper(forceReinstall: true)
+                        }
+                        .buttonStyle(MD3TonalButtonStyle())
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Encrypted Snippets Content
+
+    private func snippetsContent(_ p: MD3Palette) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            MD3SettingsCard(title: "本地加密存储", p: p) {
+                HStack(spacing: 8) {
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(p.success)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("AES-256-GCM 本机硬件绑定加密")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(p.onSurface)
+                        Text("条目以密文保存于本地（0600 权限），无需每次验证即可在启动器中直接搜索；粘贴时自动隐藏并不写入剪切板历史。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.onSurfaceMuted)
+                    }
+                    Spacer()
+                }
+            }
+
+            MD3SettingsCard(title: "添加加密常用词 / 备忘", p: p) {
+                HStack(spacing: 8) {
+                    TextField("标题（如：招行储蓄卡 / OpenAI API Key）", text: $newSnippetTitle)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                        .padding(.horizontal, 12)
+                        .frame(height: 32)
+                        .background(p.surfaceContainer, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                    TextField("标签（可选）", text: $newSnippetKeyword)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12, design: .monospaced))
+                        .padding(.horizontal, 12)
+                        .frame(width: 110, height: 32)
+                        .background(p.surfaceContainer, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
+                TextEditor(text: $newSnippetContent)
+                    .font(.system(size: 12, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .frame(height: 64)
+                    .padding(8)
+                    .background(p.surfaceContainer, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                HStack {
+                    Toggle("敏感内容默认遮罩隐藏", isOn: $newSnippetSensitive)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .tint(p.primary)
+                    Spacer()
+                    Button("加密保存") {
+                        let content = newSnippetContent.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !content.isEmpty else { return }
+                        snippetStore.add(
+                            title: newSnippetTitle,
+                            keyword: newSnippetKeyword,
+                            content: newSnippetContent,
+                            isSensitive: newSnippetSensitive
+                        )
+                        newSnippetTitle = ""
+                        newSnippetKeyword = ""
+                        newSnippetContent = ""
+                        newSnippetSensitive = true
+                    }
+                    .buttonStyle(MD3FilledButtonStyle())
+                    .disabled(newSnippetContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+
+            MD3SettingsCard(title: "已加密保存（\(snippetStore.items.count) 条）", p: p) {
+                if snippetStore.items.isEmpty {
+                    Text("暂无条目。添加后可直接在启动器搜索标题或标签回车输入，或通过菜单栏 / 启动器列表进入管理。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.onSurfaceMuted)
+                        .padding(.vertical, 4)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(Array(snippetStore.items.enumerated()), id: \.element.id) { idx, item in
+                            settingsSnippetRow(item: item, p: p)
+                            if idx < snippetStore.items.count - 1 {
+                                MD3Divider()
+                                    .padding(.vertical, 6)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func settingsSnippetRow(item: SnippetItem, p: MD3Palette) -> some View {
+        let revealed = !item.isSensitive || revealedSettingsSnippetIDs.contains(item.id)
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2.5) {
+                HStack(spacing: 6) {
+                    if item.isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 9))
+                            .foregroundStyle(p.primary)
+                    }
+                    Text(item.displayTitle)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(p.onSurface)
+                    if !item.keyword.isEmpty {
+                        MD3ChipBadge(text: item.keyword)
+                    }
+                }
+                Text(revealed ? item.singleLineContent : item.maskedPreview)
+                    .font(.system(size: 11, design: item.isSensitive ? .monospaced : .default))
+                    .foregroundStyle(p.onSurfaceMuted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+            Spacer(minLength: 6)
+
+            if item.isSensitive {
+                Button {
+                    if revealedSettingsSnippetIDs.contains(item.id) {
+                        revealedSettingsSnippetIDs.remove(item.id)
+                    } else {
+                        revealedSettingsSnippetIDs.insert(item.id)
+                    }
+                } label: {
+                    Image(systemName: revealed ? "eye.slash" : "eye")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.onSurfaceVariant)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button {
+                ClipboardManager.shared.copyConcealedText(item.content, autoClearAfter: 15)
+            } label: {
+                Image(systemName: "doc.on.doc")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(p.onSurfaceVariant)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .help("安全复制（不留剪切板记录）")
+
+            Button {
+                snippetStore.togglePin(item)
+            } label: {
+                Image(systemName: item.isPinned ? "pin.slash" : "pin")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(item.isPinned ? p.primary : p.onSurfaceVariant)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+
+            Button(role: .destructive) {
+                snippetStore.delete(item)
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(p.onSurfaceMuted)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    // MARK: - Selection Content
+
+    private func selectionContent(_ p: MD3Palette) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if helper.needsHelperUpdate {
+                MD3SettingsCard(title: "Helper 可更新", p: p) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                            .font(.system(size: 18))
+                            .foregroundStyle(p.primary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("新版 InvokeCatHelper v\(HelperIPC.helperVersion) 已就绪")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(p.onSurface)
+                            Text("支持长按鼠标中键/前进/后退键与自定义快捷键取词。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(p.onSurfaceMuted)
+                        }
+                        Spacer()
+                        Button("更新 Helper") {
+                            helper.installAndStartHelper(forceReinstall: true)
+                        }
+                        .buttonStyle(MD3FilledButtonStyle())
+                    }
+                }
+            }
+
+            MD3SettingsCard(title: "划词触发方式", p: p) {
+                MD3SettingsRow(title: "启用划词功能", p: p) {
+                    Toggle("", isOn: $store.data.selectionEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .tint(p.primary)
+                        .onChange(of: store.data.selectionEnabled) { _, _ in
+                            onHotKeysChanged()
+                        }
+                }
+
+                MD3Divider()
+
+                MD3SettingsRow(title: "触发方式", p: p) {
+                    MD3Dropdown(
+                        selection: triggerModeBinding,
+                        options: SelectionTriggerMode.allCases.map { MD3DropdownOption($0, title: $0.title) },
+                        width: 248
+                    )
+                }
+
+                if store.data.resolvedTriggerMode == .mouseButtonLongPress {
+                    MD3Divider()
+
+                    MD3SettingsRow(title: "触发鼠标按键", subtitle: "选中文本后长按该按键直接弹出浮窗", p: p) {
+                        MD3Dropdown(
+                            selection: mouseButtonBinding,
+                            options: SelectionMouseButton.allCases.map { MD3DropdownOption($0, title: $0.title) },
+                            width: 218
+                        )
+                    }
+
+                    MD3Divider()
+
+                    MD3SettingsRow(title: "长按判定时长", subtitle: "短按保留浏览器前进/后退或中键原功能", p: p) {
+                        MD3Dropdown(
+                            selection: longPressMsBinding,
+                            options: [
+                                MD3DropdownOption(200, title: "200 ms（极快）"),
+                                MD3DropdownOption(300, title: "300 ms（推荐）"),
+                                MD3DropdownOption(450, title: "450 ms（防误触）"),
+                                MD3DropdownOption(600, title: "600 ms（长按）")
+                            ],
+                            width: 165
+                        )
+                    }
+                }
+
+                if store.data.resolvedTriggerMode == .hotKey {
+                    MD3Divider()
+
+                    MD3SettingsRow(title: "划词触发快捷键", subtitle: "选中文本后按下立即弹出浮窗", p: p) {
+                        HotKeyRecorderButton(combo: selectionHotKeyBinding) { _ in
+                            onHotKeysChanged()
+                        }
+                    }
+                }
+
+                if store.data.resolvedTriggerMode == .hoverIcon || store.data.resolvedTriggerMode == .clickIcon {
+                    MD3Divider()
+
+                    MD3SettingsRow(title: "同语言文本也显示悬浮图标", subtitle: "方便随时进行 Base64 / URL 等编解码", p: p) {
+                        Toggle("", isOn: $store.data.showBubbleForSameLanguage)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .tint(p.primary)
+                    }
+                }
+
+                MD3Divider()
+
+                MD3SettingsRow(title: "启用 ⌘C 兼容回退", subtitle: "适配 Chrome / VS Code 等应用并自动还原原剪切板", p: p) {
+                    Toggle("", isOn: $store.data.selectionUseCmdCFallback)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .tint(p.primary)
+                }
+            }
+
+            MD3SettingsCard(title: "禁用应用列表", p: p) {
+                if store.data.excludedBundleIDs.isEmpty {
+                    Text("暂无禁用应用，点击下方按钮添加")
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.onSurfaceMuted)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(Array(store.data.excludedBundleIDs.enumerated()), id: \.element) { idx, bundleID in
+                            excludedAppRow(bundleID: bundleID, p: p)
+                            if idx < store.data.excludedBundleIDs.count - 1 {
+                                MD3Divider()
+                            }
+                        }
+                    }
+                }
+
+                MD3Divider()
+
+                HStack(spacing: 8) {
+                    let availableApps = appSearch.apps.filter {
+                        !$0.bundleID.isEmpty && !store.data.excludedBundleIDs.contains($0.bundleID)
+                    }
+                    MD3ActionMenuButton(
+                        title: "从已安装应用添加",
+                        systemImage: "plus",
+                        menuMinWidth: 230,
+                        items: availableApps.map { app in
+                            MD3ActionMenuItem(title: app.displayName, subtitle: app.bundleID) {
+                                addExcludedBundleID(app.bundleID)
+                            }
+                        }
+                    )
+
+                    Button("浏览 .app…") {
+                        pickApplicationToExclude()
+                    }
+                    .buttonStyle(MD3OutlinedButtonStyle())
+
+                    Spacer()
+                }
+
+                HStack(spacing: 8) {
+                    TextField("或输入 Bundle ID（如 com.apple.Terminal）", text: $newExcludedBundleID)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                        .padding(.horizontal, 12)
+                        .frame(height: 32)
+                        .background(p.surfaceContainer, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                    Button("添加") {
+                        addExcludedBundleID(newExcludedBundleID)
+                        newExcludedBundleID = ""
+                    }
+                    .buttonStyle(MD3TonalButtonStyle())
+                    .disabled(newExcludedBundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+
+    // MARK: - Translation Content
+
+    private func translationContent(_ p: MD3Palette) -> some View {
+        let orderedChannels = store.data.orderedTranslationChannels
+        let primaryEnabledID = store.data.enabledTranslationChannelsInPriorityOrder.first?.id
+
+        return VStack(alignment: .leading, spacing: 14) {
+            MD3SettingsCard(title: "划词翻译优先级（划词默认仅启用第 1 个已开启渠道，浮窗内可按 Tab 临时切换）", p: p) {
+                VStack(spacing: 0) {
+                    ForEach(Array(orderedChannels.enumerated()), id: \.element.id) { idx, ch in
+                        HStack(spacing: 10) {
+                            Text("\(idx + 1)")
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                .foregroundStyle(ch.id == primaryEnabledID ? p.onPrimaryContainer : p.onSurfaceMuted)
+                                .frame(width: 22, height: 22)
+                                .background(
+                                    Circle()
+                                        .fill(ch.id == primaryEnabledID ? p.primaryContainer : p.surfaceContainer)
+                                )
+
+                            VStack(alignment: .leading, spacing: 1.5) {
+                                HStack(spacing: 6) {
+                                    Text(ch.name)
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .foregroundStyle(ch.isEnabled ? p.onSurface : p.onSurfaceMuted)
+
+                                    if ch.id == primaryEnabledID {
+                                        MD3ChipBadge(text: "划词默认", highlighted: true)
+                                    } else if !ch.isEnabled {
+                                        MD3ChipBadge(text: "已关闭")
+                                    }
+                                }
+                                Text(ch.subtitle)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(p.onSurfaceMuted)
+                            }
+
+                            Spacer()
+
+                            HStack(spacing: 4) {
+                                Button {
+                                    store.data.moveTranslationChannel(id: ch.id, delta: -1)
+                                } label: {
+                                    Image(systemName: "arrow.up")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(idx == 0 ? p.onSurfaceMuted.opacity(0.35) : p.onSurfaceVariant)
+                                        .frame(width: 24, height: 24)
+                                        .background(p.surfaceContainer, in: Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(idx == 0)
+                                .help("提高优先级")
+
+                                Button {
+                                    store.data.moveTranslationChannel(id: ch.id, delta: 1)
+                                } label: {
+                                    Image(systemName: "arrow.down")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(idx == orderedChannels.count - 1 ? p.onSurfaceMuted.opacity(0.35) : p.onSurfaceVariant)
+                                        .frame(width: 24, height: 24)
+                                        .background(p.surfaceContainer, in: Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(idx == orderedChannels.count - 1)
+                                .help("降低优先级")
+                            }
+                        }
+                        .padding(.vertical, 5)
+
+                        if idx < orderedChannels.count - 1 {
+                            MD3Divider()
+                        }
+                    }
+                }
+            }
+
+            MD3SettingsCard(title: "内置与免 Key 渠道", p: p) {
+                MD3SettingsRow(title: "macOS 系统词典", subtitle: "单词或短语离线瞬时查词", p: p) {
+                    Toggle("", isOn: $store.data.dictionaryEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .tint(p.primary)
+                }
+
+                MD3Divider()
+
+                MD3SettingsRow(title: "Bilibili 翻译（Index-Translate）", subtitle: "免费免 Key 流式翻译，同时支持剪切板图片直译", p: p) {
+                    Toggle("", isOn: bilibiliEnabledBinding)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .tint(p.primary)
+                }
+
+                if store.data.resolvedBilibiliEnabled {
+                    MD3Divider()
+                    MD3SettingsRow(title: "Bilibili 模型", p: p) {
+                        MD3Dropdown(
+                            selection: bilibiliModelBinding,
+                            options: BilibiliTranslateModel.allCases.map { MD3DropdownOption($0, title: $0.title) },
+                            width: 248
+                        )
+                    }
+                }
+
+                MD3Divider()
+
+                MD3SettingsRow(title: "Google 翻译", subtitle: "默认免 Key 可用，含词性释义", p: p) {
+                    Toggle("", isOn: $store.data.googleEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .tint(p.primary)
+                }
+
+                if store.data.googleEnabled {
+                    MD3Divider()
+                    md3LabeledInput("Google Cloud 官方 API Key（可选，留空走免费接口）", p: p) {
+                        SecureField("AIza...", text: $store.data.googleOfficialAPIKey)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12, design: .monospaced))
+                            .padding(.horizontal, 12)
+                            .frame(height: 32)
+                            .background(p.surfaceContainer, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
+            }
+
+            MD3SettingsCard(title: "自定义大模型翻译渠道（支持添加多个 · API Key 可留空）", p: p) {
+                let channels = store.data.resolvedLLMChannels
+                if channels.isEmpty {
+                    HStack(spacing: 10) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 15))
+                            .foregroundStyle(p.primary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("暂未添加大模型翻译渠道")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(p.onSurface)
+                            Text("默认不启用大模型；添加并开启后将长期保留，支持 OpenAI / DeepSeek / Ollama / 自建网关等，API Key 可为空。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(p.onSurfaceMuted)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(Array(channels.enumerated()), id: \.element.id) { idx, channel in
+                            llmChannelRow(channel: channel, p: p)
+                            if idx < channels.count - 1 {
+                                MD3Divider()
+                                    .padding(.vertical, 6)
+                            }
+                        }
+                    }
+                }
+
+                MD3Divider()
+
+                HStack(spacing: 8) {
+                    MD3ActionMenuButton(
+                        title: "添加大模型渠道",
+                        systemImage: "plus",
+                        menuMinWidth: 240,
+                        items: [
+                            MD3ActionMenuItem(title: "OpenAI", subtitle: "gpt-4o-mini", icon: "sparkles") {
+                                addLLMChannel(name: "OpenAI", baseURL: "https://api.openai.com/v1", model: "gpt-4o-mini")
+                            },
+                            MD3ActionMenuItem(title: "DeepSeek", subtitle: "deepseek-chat", icon: "sparkles") {
+                                addLLMChannel(name: "DeepSeek", baseURL: "https://api.deepseek.com/v1", model: "deepseek-chat")
+                            },
+                            MD3ActionMenuItem(title: "OpenRouter", subtitle: "openai/gpt-4o-mini", icon: "globe") {
+                                addLLMChannel(name: "OpenRouter", baseURL: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini")
+                            },
+                            MD3ActionMenuItem(title: "Ollama 本地", subtitle: "qwen2.5:7b · 免 Key", icon: "desktopcomputer") {
+                                addLLMChannel(name: "Ollama 本地", baseURL: "http://localhost:11434/v1", model: "qwen2.5:7b")
+                            },
+                            MD3ActionMenuItem(title: "自定义 OpenAI 兼容接口…", subtitle: "手动填写 Base URL 与模型", icon: "slider.horizontal.3", dividerBefore: true) {
+                                addLLMChannel(name: "自定义模型 \(channels.count + 1)", baseURL: "http://localhost:11434/v1", model: "")
+                            }
+                        ]
+                    )
+
+                    Spacer()
+
+                    if !channels.isEmpty {
+                        MD3ChipBadge(text: "已启用 \(store.data.activeLLMChannels.count) / \(channels.count)")
+                    }
+                }
+            }
+        }
+    }
+
+    private func llmChannelRow(channel: LLMChannelConfig, p: MD3Palette) -> some View {
+        let isExpanded = expandedChannelID == channel.id
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Button {
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        expandedChannelID = isExpanded ? nil : channel.id
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(p.onSurfaceMuted)
+                            .frame(width: 14)
+
+                        VStack(alignment: .leading, spacing: 1.5) {
+                            Text(channel.name.isEmpty ? "未命名渠道" : channel.name)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(p.onSurface)
+                            Text("\(channel.model.isEmpty ? "未填写模型" : channel.model) · \(channel.baseURL)")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(p.onSurfaceMuted)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Spacer(minLength: 6)
+
+                Toggle("", isOn: channelBinding(for: channel.id, keyPath: \.isEnabled))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .tint(p.primary)
+
+                Button(role: .destructive) {
+                    deleteLLMChannel(id: channel.id)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.onSurfaceMuted)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .help("删除渠道")
+            }
+
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 8) {
+                    md3LabeledInput("渠道名称", p: p) {
+                        TextField("例如 DeepSeek / 本地 Ollama", text: channelBinding(for: channel.id, keyPath: \.name))
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12))
+                            .padding(.horizontal, 12)
+                            .frame(height: 32)
+                            .background(p.surfaceContainer, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    md3LabeledInput("Base URL", p: p) {
+                        TextField("https://api.openai.com/v1", text: channelBinding(for: channel.id, keyPath: \.baseURL))
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12, design: .monospaced))
+                            .padding(.horizontal, 12)
+                            .frame(height: 32)
+                            .background(p.surfaceContainer, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    md3LabeledInput("API Key（允许为空）", p: p) {
+                        SecureField("可留空（如本地 Ollama / 无鉴权网关）", text: channelBinding(for: channel.id, keyPath: \.apiKey))
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12, design: .monospaced))
+                            .padding(.horizontal, 12)
+                            .frame(height: 32)
+                            .background(p.surfaceContainer, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    md3LabeledInput("Model 名称", p: p) {
+                        TextField("例如 gpt-4o-mini / qwen2.5:7b", text: channelBinding(for: channel.id, keyPath: \.model))
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12, design: .monospaced))
+                            .padding(.horizontal, 12)
+                            .frame(height: 32)
+                            .background(p.surfaceContainer, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    md3LabeledInput("System Prompt", p: p) {
+                        TextEditor(text: channelBinding(for: channel.id, keyPath: \.systemPrompt))
+                            .font(.system(size: 11.5))
+                            .scrollContentBackground(.hidden)
+                            .frame(height: 54)
+                            .padding(8)
+                            .background(p.surfaceContainer, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+
+                    HStack(spacing: 8) {
+                        Button(testingChannelID == channel.id ? "测试中…" : "测试连接") {
+                            runLLMTest(for: channel)
+                        }
+                        .buttonStyle(MD3TonalButtonStyle())
+                        .disabled(testingChannelID == channel.id || channel.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || channel.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                        if let status = channelTestResults[channel.id] {
+                            Text(status)
+                                .font(.system(size: 11))
+                                .foregroundStyle(status.hasPrefix("✓") ? p.success : p.error)
+                                .lineLimit(2)
+                        }
+                        Spacer()
+                    }
+                }
+                .padding(.leading, 18)
+                .padding(.top, 2)
+            }
+        }
+    }
+
+    // MARK: - Clipboard Content
+
+    private func clipboardContent(_ p: MD3Palette) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            MD3SettingsCard(title: "记录与粘贴", p: p) {
+                MD3SettingsRow(title: "后台记录剪切板历史", subtitle: "支持文本、图片（自动离线 OCR 搜索）与文件", p: p) {
+                    Toggle("", isOn: $store.data.clipboardEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .tint(p.primary)
+                }
+
+                MD3Divider()
+
+                MD3SettingsRow(title: "按 ↩ 自动粘贴到活动应用", subtitle: "关闭后仅复制到系统剪切板", p: p) {
+                    Toggle("", isOn: $store.data.clipboardAutoPaste)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .tint(p.primary)
+                }
+
+                MD3Divider()
+
+                MD3SettingsRow(title: "最大保留条数", p: p) {
+                    MD3Dropdown(
+                        selection: $store.data.clipboardMaxItems,
+                        options: [
+                            MD3DropdownOption(50, title: "50 条"),
+                            MD3DropdownOption(100, title: "100 条"),
+                            MD3DropdownOption(200, title: "200 条"),
+                            MD3DropdownOption(500, title: "500 条")
+                        ],
+                        width: 118
+                    )
+                }
+            }
+
+            MD3SettingsCard(title: "存储管理", p: p) {
+                HStack(spacing: 8) {
+                    Text("已保存 \(ClipboardManager.shared.items.count) 条记录")
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.onSurfaceVariant)
+                    Spacer()
+                    Button("清空未置顶") {
+                        ClipboardManager.shared.clearUnpinned()
+                    }
+                    .buttonStyle(MD3OutlinedButtonStyle())
+
+                    Button("清空全部") {
+                        ClipboardManager.shared.clearAll()
+                    }
+                    .buttonStyle(MD3FilledButtonStyle(isDestructive: true))
+                }
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func md3LabeledInput<Content: View>(_ label: String, p: MD3Palette, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(p.onSurfaceVariant)
+            content()
+        }
+    }
+
+    private func excludedAppRow(bundleID: String, p: MD3Palette) -> some View {
+        let info = resolveAppInfo(for: bundleID)
+        return HStack(spacing: 10) {
+            Image(nsImage: info.icon)
+                .resizable()
+                .frame(width: 22, height: 22)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(info.name)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(p.onSurface)
+                Text(bundleID)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(p.onSurfaceMuted)
+            }
+
+            Spacer()
+
+            Button {
+                store.data.excludedBundleIDs.removeAll { $0 == bundleID }
+            } label: {
+                Image(systemName: "minus.circle.fill")
+                    .foregroundStyle(p.onSurfaceMuted)
+            }
+            .buttonStyle(.plain)
+            .help("移除禁用")
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func resolveAppInfo(for bundleID: String) -> (name: String, icon: NSImage) {
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            let name = FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+            let icon = NSWorkspace.shared.icon(forFile: url.path)
+            return (name, icon)
+        }
+        if let entry = appSearch.apps.first(where: { $0.bundleID == bundleID }) {
+            return (entry.displayName, appSearch.icon(for: entry))
+        }
+        let fallbackIcon = NSImage(systemSymbolName: "app.dashed", accessibilityDescription: nil) ?? NSImage()
+        return (bundleID, fallbackIcon)
+    }
+
+    private func addExcludedBundleID(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !store.data.excludedBundleIDs.contains(trimmed) else { return }
+        store.data.excludedBundleIDs.append(trimmed)
+    }
+
+    private func pickApplicationToExclude() {
+        let panel = NSOpenPanel()
+        panel.title = "选择要禁用划词的应用程序"
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+
+        if panel.runModal() == .OK {
+            for url in panel.urls {
+                if let bundleID = Bundle(url: url)?.bundleIdentifier {
+                    addExcludedBundleID(bundleID)
+                }
+            }
+        }
+    }
+
+    private func addLLMChannel(name: String, baseURL: String, model: String) {
+        var list = store.data.resolvedLLMChannels
+        let item = LLMChannelConfig(
+            name: name,
+            isEnabled: true,
+            baseURL: baseURL,
+            apiKey: "",
+            model: model
+        )
+        list.append(item)
+        store.data.llmChannels = list
+        expandedChannelID = item.id
+    }
+
+    private func deleteLLMChannel(id: UUID) {
+        var list = store.data.resolvedLLMChannels
+        list.removeAll { $0.id == id }
+        store.data.llmChannels = list
+        if expandedChannelID == id {
+            expandedChannelID = nil
+        }
+        channelTestResults.removeValue(forKey: id)
+    }
+
+    private func channelBinding<T>(for id: UUID, keyPath: WritableKeyPath<LLMChannelConfig, T>) -> Binding<T> {
+        Binding(
+            get: {
+                let list = store.data.resolvedLLMChannels
+                if let found = list.first(where: { $0.id == id }) {
+                    return found[keyPath: keyPath]
+                }
+                return LLMChannelConfig(name: "", baseURL: "", model: "")[keyPath: keyPath]
+            },
+            set: { newValue in
+                var list = store.data.resolvedLLMChannels
+                if let idx = list.firstIndex(where: { $0.id == id }) {
+                    list[idx][keyPath: keyPath] = newValue
+                    store.data.llmChannels = list
+                }
+            }
+        )
+    }
+
+    private func runLLMTest(for channel: LLMChannelConfig) {
+        let id = channel.id
+        testingChannelID = id
+        channelTestResults[id] = nil
+        let cfg = LLMTranslateService.Config(
+            baseURL: channel.baseURL,
+            apiKey: channel.apiKey,
+            model: channel.model,
+            systemPrompt: channel.systemPrompt
+        )
+        Task {
+            do {
+                let output = try await LLMTranslateService.streamTranslate(
+                    text: "serendipity",
+                    targetLanguage: "zh-Hans",
+                    config: cfg
+                ) { _ in }
+                await MainActor.run {
+                    testingChannelID = nil
+                    channelTestResults[id] = "✓ 连接成功：\(output.translatedText.prefix(40))"
+                }
+            } catch {
+                await MainActor.run {
+                    testingChannelID = nil
+                    channelTestResults[id] = "✕ \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Material Design 3 Settings Card Components
+
+private struct MD3SettingsCard<Content: View>: View {
+    let title: String
+    let p: MD3Palette
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(title)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(p.onSurfaceVariant)
+                .padding(.leading, 4)
+
+            VStack(alignment: .leading, spacing: 11) {
+                content
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(p.surfaceContainerLowest)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(p.outlineVariant, lineWidth: 1)
+            )
+        }
+    }
+}
+
+private struct MD3SettingsRow<Control: View>: View {
+    let title: String
+    var subtitle: String? = nil
+    let p: MD3Palette
+    @ViewBuilder let control: Control
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(p.onSurface)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.onSurfaceMuted)
+                }
+            }
+            Spacer(minLength: 8)
+            control
+        }
+    }
+}

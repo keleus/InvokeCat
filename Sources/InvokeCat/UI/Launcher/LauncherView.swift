@@ -1,0 +1,1130 @@
+import AppKit
+import InvokeCatCore
+import SwiftUI
+
+struct LauncherView: View {
+    @ObservedObject var viewModel: LauncherViewModel
+    let onExecuteSearchItem: (LauncherResultItem, Bool) -> Void
+    let onPasteClipboardItem: (ClipboardItem, Bool) -> Void
+    let onPasteSnippetItem: (SnippetItem, Bool) -> Void
+    let onOpenSettings: () -> Void
+    let onDismiss: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @FocusState private var isSearchFocused: Bool
+
+    var body: some View {
+        let p = MD3Palette(colorScheme)
+        VStack(spacing: 0) {
+            topSearchBar(p)
+            MD3Divider()
+
+            Group {
+                switch viewModel.mode {
+                case .search:
+                    searchResultsBody(p)
+                case .clipboard:
+                    clipboardSplitBody(p)
+                case .chineseNumeral:
+                    chineseNumeralBody(p)
+                case .snippets:
+                    snippetsSplitBody(p)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            MD3Divider()
+            bottomStatusBar(p)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(p.surfaceContainerLowest)
+        .overlay(alignment: .bottom) {
+            if let toast = viewModel.toastMessage {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(p.success)
+                    Text(toast)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(p.onSurface)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(p.surfaceContainerHigh, in: Capsule())
+                .overlay(Capsule().strokeBorder(p.outlineVariant, lineWidth: 1))
+                .shadow(color: p.shadowColor, radius: 8, y: 3)
+                .padding(.bottom, 44)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.14), value: viewModel.toastMessage)
+        .onAppear {
+            triggerSearchFocus()
+        }
+        .onChange(of: viewModel.mode) { _, _ in
+            triggerSearchFocus()
+        }
+        .onChange(of: viewModel.focusRequestID) { _, _ in
+            triggerSearchFocus()
+        }
+        .onChange(of: viewModel.isEditingSnippet) { _, editing in
+            if !editing {
+                triggerSearchFocus()
+            }
+        }
+    }
+
+    private func triggerSearchFocus() {
+        guard !(viewModel.mode == .snippets && viewModel.isEditingSnippet) else { return }
+        isSearchFocused = false
+        DispatchQueue.main.async {
+            isSearchFocused = true
+        }
+    }
+
+    // MARK: - MD3 Pill Search Header
+
+    private func topSearchBar(_ p: MD3Palette) -> some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 10) {
+                if viewModel.mode != .search {
+                    Button {
+                        viewModel.switchMode(.search)
+                    } label: {
+                        Image(systemName: "arrow.left")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(p.primary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("返回启动器 (Esc)")
+                } else {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 14.5, weight: .medium))
+                        .foregroundStyle(p.onSurfaceVariant)
+                }
+
+                TextField(searchPlaceholder, text: $viewModel.query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(p.onSurface)
+                    .focused($isSearchFocused)
+
+                if !viewModel.query.isEmpty {
+                    Button {
+                        viewModel.query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 14))
+                            .foregroundStyle(p.onSurfaceMuted)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 40)
+            .background(p.surfaceContainer, in: Capsule())
+
+            if viewModel.mode == .chineseNumeral {
+                MD3ChipBadge(text: "大写数字", highlighted: true)
+            } else if viewModel.mode == .clipboard {
+                MD3ChipBadge(text: "剪切板", highlighted: true)
+            } else if viewModel.mode == .snippets {
+                MD3ChipBadge(text: "常用词", highlighted: true)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private var searchPlaceholder: String {
+        switch viewModel.mode {
+        case .search:
+            return "搜索应用、常用词、大写、数字或解码…"
+        case .clipboard:
+            return "搜索剪切板文本或图片 OCR 文字…"
+        case .chineseNumeral:
+            return "输入数字或金额（如 10、12345.67）…"
+        case .snippets:
+            return "搜索常用词标题、快捷词或备忘内容…"
+        }
+    }
+
+    // MARK: - MD3 Search Results List
+
+    private func searchResultsBody(_ p: MD3Palette) -> some View {
+        Group {
+            if viewModel.searchResults.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 24, weight: .regular))
+                        .foregroundStyle(p.onSurfaceMuted)
+                    Text("无匹配结果")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(p.onSurfaceVariant)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 2) {
+                            ForEach(Array(viewModel.searchResults.enumerated()), id: \.element.id) { idx, item in
+                                searchRow(item: item, index: idx, isSelected: idx == viewModel.selectedIndex, p: p)
+                                    .id(item.id)
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                    }
+                    .scrollIndicators(.hidden)
+                    .scrollContentBackground(.hidden)
+                    .onChange(of: viewModel.selectedIndex) { _, newIdx in
+                        if viewModel.searchResults.indices.contains(newIdx) {
+                            withAnimation(.easeOut(duration: 0.08)) {
+                                proxy.scrollTo(viewModel.searchResults[newIdx].id, anchor: .center)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func searchRow(item: LauncherResultItem, index: Int, isSelected: Bool, p: MD3Palette) -> some View {
+        Button {
+            viewModel.selectedIndex = index
+            onExecuteSearchItem(item, false)
+        } label: {
+            HStack(spacing: 11) {
+                rowIcon(for: item, isSelected: isSelected, p: p)
+                    .frame(width: 26, height: 26)
+
+                HStack(spacing: 7) {
+                    Text(rowTitle(for: item))
+                        .font(rowTitleFont(for: item))
+                        .foregroundStyle(isSelected ? p.onSecondaryContainer : p.onSurface)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    if let inlineSub = rowInlineSubtitle(for: item), !inlineSub.isEmpty {
+                        Text(inlineSub)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(isSelected ? p.onSecondaryContainer.opacity(0.72) : p.onSurfaceMuted)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                Text(rowKindLabel(for: item))
+                    .font(.system(size: 11, weight: .regular))
+                    .foregroundStyle(isSelected ? p.onSecondaryContainer.opacity(0.75) : p.onSurfaceMuted)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 38)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(isSelected ? p.secondaryContainer : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func rowIcon(for item: LauncherResultItem, isSelected: Bool, p: MD3Palette) -> some View {
+        let fg = isSelected ? p.primary : p.onSurfaceVariant
+        let bg = isSelected ? p.surfaceContainerLowest.opacity(0.75) : p.surfaceContainer
+        switch item {
+        case .chineseNumeral, .openChineseNumeral:
+            ZStack {
+                Circle().fill(bg)
+                Text("壹")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(fg)
+            }
+        case .textTransform(let candidate, _):
+            ZStack {
+                Circle().fill(bg)
+                Image(systemName: candidate.isAutoDetectedDecode ? "lock.open" : "curlybraces")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(fg)
+            }
+        case .openClipboard:
+            ZStack {
+                Circle().fill(bg)
+                Image(systemName: "doc.on.clipboard")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(fg)
+            }
+        case .openSnippets, .snippet:
+            ZStack {
+                Circle().fill(bg)
+                Image(systemName: "bookmark.fill")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(fg)
+            }
+        case .openSettings:
+            ZStack {
+                Circle().fill(bg)
+                Image(systemName: "gearshape")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(fg)
+            }
+        case .app(let entry):
+            Image(nsImage: AppSearchService.shared.icon(for: entry))
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+        }
+    }
+
+    private func rowTitle(for item: LauncherResultItem) -> String {
+        switch item {
+        case .chineseNumeral(_, let value, _): return value
+        case .textTransform(let candidate, _): return candidate.output.replacingOccurrences(of: "\n", with: " ")
+        case .snippet(let snippet): return snippet.displayTitle
+        case .openClipboard: return "剪切板历史"
+        case .openSnippets: return "常用词与备忘"
+        case .openChineseNumeral: return "大写数字"
+        case .openSettings(_, let title, _): return title
+        case .app(let entry): return entry.displayName
+        }
+    }
+
+    private func rowTitleFont(for item: LauncherResultItem) -> Font {
+        switch item {
+        case .textTransform:
+            return .system(size: 12.5, weight: .medium, design: .monospaced)
+        default:
+            return .system(size: 13, weight: .medium)
+        }
+    }
+
+    private func rowInlineSubtitle(for item: LauncherResultItem) -> String? {
+        switch item {
+        case .chineseNumeral(let kind, _, _): return kind
+        case .textTransform(let candidate, _): return candidate.title
+        case .snippet(let snippet):
+            let kw = snippet.keyword.isEmpty ? "" : "[\(snippet.keyword)] "
+            return "\(kw)\(snippet.maskedPreview)"
+        case .openClipboard: return "\(ClipboardManager.shared.items.count) 条 · \(AppSettingsStore.shared.data.clipboardHotKey.displayString)"
+        case .openSnippets: return "本地加密存储 · 银行卡 / API Key / 备忘"
+        case .openChineseNumeral: return "壹拾元整 · 金融大写转换"
+        case .openSettings(_, _, let subtitle): return subtitle
+        case .app(let entry):
+            return entry.name != entry.displayName ? entry.name : nil
+        }
+    }
+
+    private func rowKindLabel(for item: LauncherResultItem) -> String {
+        switch item {
+        case .chineseNumeral: return "大写数字"
+        case .textTransform(let candidate, _): return candidate.badge
+        case .snippet: return "常用词"
+        case .openClipboard: return "剪切板"
+        case .openSnippets: return "备忘"
+        case .openChineseNumeral: return "工具"
+        case .openSettings: return "设置"
+        case .app: return "应用"
+        }
+    }
+
+    // MARK: - MD3 Split Encrypted Snippets View
+
+    private func snippetsSplitBody(_ p: MD3Palette) -> some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    Text("共 \(viewModel.filteredSnippets.count) 条")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(p.onSurfaceMuted)
+                    Spacer()
+                    Button {
+                        viewModel.startNewSnippet()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 10, weight: .bold))
+                            Text("新建")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .foregroundStyle(p.onPrimaryContainer)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3.5)
+                        .background(p.primaryContainer, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("新建常用词 (⌘N)")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+
+                MD3Divider()
+
+                if viewModel.filteredSnippets.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "lock.doc")
+                            .font(.system(size: 22))
+                            .foregroundStyle(p.onSurfaceMuted)
+                        Text(viewModel.query.isEmpty ? "暂无加密条目" : "无匹配项")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(p.onSurfaceVariant)
+                        if viewModel.query.isEmpty {
+                            Button("添加银行卡 / API Key") {
+                                viewModel.startNewSnippet()
+                            }
+                            .buttonStyle(MD3TonalButtonStyle())
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(spacing: 2) {
+                                ForEach(Array(viewModel.filteredSnippets.enumerated()), id: \.element.id) { idx, item in
+                                    snippetListRow(item: item, index: idx, isSelected: idx == viewModel.selectedIndex, p: p)
+                                        .id(item.id)
+                                }
+                            }
+                            .padding(8)
+                        }
+                        .scrollIndicators(.hidden)
+                        .scrollContentBackground(.hidden)
+                        .onChange(of: viewModel.selectedIndex) { _, newIdx in
+                            if viewModel.filteredSnippets.indices.contains(newIdx) {
+                                withAnimation(.easeOut(duration: 0.08)) {
+                                    proxy.scrollTo(viewModel.filteredSnippets[newIdx].id, anchor: .center)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(width: 280)
+            .background(p.surfaceContainerLow)
+
+            MD3VerticalDivider()
+
+            snippetDetailPane(p)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(p.surfaceContainerLowest)
+        }
+    }
+
+    private func snippetListRow(item: SnippetItem, index: Int, isSelected: Bool, p: MD3Palette) -> some View {
+        Button {
+            viewModel.isEditingSnippet = false
+            viewModel.selectedIndex = index
+            onPasteSnippetItem(item, AppSettingsStore.shared.data.clipboardAutoPaste)
+        } label: {
+            VStack(alignment: .leading, spacing: 2.5) {
+                HStack(spacing: 4) {
+                    if item.isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 8.5))
+                            .foregroundStyle(p.primary)
+                    }
+                    Text(item.displayTitle)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(isSelected ? p.onSecondaryContainer : p.onSurface)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if !item.keyword.isEmpty {
+                        Text(item.keyword)
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(isSelected ? p.primary : p.onSurfaceMuted)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(
+                                isSelected ? p.surfaceContainerLowest.opacity(0.75) : p.surfaceContainer,
+                                in: Capsule()
+                            )
+                    }
+                }
+
+                Text(item.maskedPreview)
+                    .font(.system(size: 11, design: item.isSensitive ? .monospaced : .default))
+                    .foregroundStyle(isSelected ? p.onSecondaryContainer.opacity(0.72) : p.onSurfaceMuted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(isSelected ? p.secondaryContainer : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onTapGesture(count: 1) {
+            viewModel.isEditingSnippet = false
+            viewModel.selectedIndex = index
+        }
+        .simultaneousGesture(
+            TapGesture(count: 2).onEnded {
+                viewModel.isEditingSnippet = false
+                viewModel.selectedIndex = index
+                onPasteSnippetItem(item, AppSettingsStore.shared.data.clipboardAutoPaste)
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func snippetDetailPane(_ p: MD3Palette) -> some View {
+        if viewModel.isEditingSnippet {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text(viewModel.editingSnippetID == nil ? "新建加密条目" : "编辑加密条目")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(p.onSurface)
+                    Spacer()
+                    Toggle("遮罩隐藏", isOn: $viewModel.draftSnippetSensitive)
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .tint(p.primary)
+                    Toggle("置顶", isOn: $viewModel.draftSnippetPinned)
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .tint(p.primary)
+                }
+
+                HStack(spacing: 8) {
+                    TextField("标题（如：招商银行卡 / OpenAI Key）", text: $viewModel.draftSnippetTitle)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background(p.surfaceContainer, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                    TextField("标签（可选）", text: $viewModel.draftSnippetKeyword)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12, design: .monospaced))
+                        .padding(.horizontal, 10)
+                        .frame(width: 100, height: 30)
+                        .background(p.surfaceContainer, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
+                TextEditor(text: $viewModel.draftSnippetContent)
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(p.surfaceContainer, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                HStack(spacing: 8) {
+                    Text("AES-256-GCM 加密存储 · 粘贴不留剪切板记录")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(p.onSurfaceMuted)
+                    Spacer()
+                    Button("取消") {
+                        viewModel.cancelEditingSnippet()
+                    }
+                    .buttonStyle(MD3OutlinedButtonStyle())
+
+                    Button("加密保存") {
+                        viewModel.saveDraftSnippet()
+                    }
+                    .buttonStyle(MD3FilledButtonStyle())
+                    .disabled(viewModel.draftSnippetContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .padding(14)
+        } else if let item = viewModel.selectedSnippetItem {
+            let isRevealed = !item.isSensitive || viewModel.revealedSnippetIDs.contains(item.id)
+            VStack(alignment: .leading, spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Text(item.displayTitle)
+                                .font(.system(size: 14.5, weight: .semibold))
+                                .foregroundStyle(p.onSurface)
+                            if !item.keyword.isEmpty {
+                                MD3ChipBadge(text: item.keyword, highlighted: true)
+                            }
+                            Spacer()
+                            if item.isSensitive {
+                                Button {
+                                    if viewModel.revealedSnippetIDs.contains(item.id) {
+                                        viewModel.revealedSnippetIDs.remove(item.id)
+                                    } else {
+                                        viewModel.revealedSnippetIDs.insert(item.id)
+                                    }
+                                } label: {
+                                    Image(systemName: isRevealed ? "eye.slash" : "eye")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(p.primary)
+                                        .frame(width: 26, height: 26)
+                                        .background(p.surfaceContainer, in: Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .help(isRevealed ? "隐藏明文" : "临时显示明文")
+                            }
+                        }
+
+                        Text(isRevealed ? item.content : item.maskedPreview)
+                            .font(.system(size: 12.5, design: item.isSensitive ? .monospaced : .default))
+                            .foregroundStyle(p.onSurface)
+                            .lineSpacing(3)
+                            .textSelection(.enabled)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(p.surfaceContainerLow, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                        Text("按 ↩ 快速输入至当前光标，不会写入剪切板历史记录")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(p.onSurfaceMuted)
+                    }
+                    .padding(14)
+                }
+                .scrollIndicators(.hidden)
+                .scrollContentBackground(.hidden)
+
+                MD3Divider()
+
+                HStack(spacing: 8) {
+                    Text("已使用 \(item.useCount) 次 · \(formattedDate(item.updatedAt))")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(p.onSurfaceMuted)
+
+                    Spacer()
+
+                    Button {
+                        viewModel.startEditingSnippet(item)
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(p.onSurfaceVariant)
+                            .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .help("编辑 (⌘E)")
+
+                    Button {
+                        SnippetStore.shared.togglePin(item)
+                    } label: {
+                        Image(systemName: item.isPinned ? "pin.slash" : "pin")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(item.isPinned ? p.primary : p.onSurfaceVariant)
+                            .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .help(item.isPinned ? "取消置顶 (⌘P)" : "置顶 (⌘P)")
+
+                    Button(role: .destructive) {
+                        SnippetStore.shared.delete(item)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(p.onSurfaceVariant)
+                            .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .help("删除 (⌘⌫)")
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+            }
+        } else {
+            VStack(spacing: 10) {
+                Text("添加常用词、地址、开票信息、模板或备忘")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(p.onSurfaceMuted)
+                Button("新建常用词 (⌘N)") {
+                    viewModel.startNewSnippet()
+                }
+                .buttonStyle(MD3TonalButtonStyle())
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    // MARK: - MD3 Chinese Numeral Mode
+
+    private func chineseNumeralBody(_ p: MD3Palette) -> some View {
+        Group {
+            if viewModel.numeralModeItems.isEmpty {
+                VStack(spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(p.primaryContainer)
+                            .frame(width: 48, height: 48)
+                        Text("壹")
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundStyle(p.onPrimaryContainer)
+                    }
+                    Text(viewModel.query.isEmpty ? "输入任意数字，实时转换为中文大写" : "请输入有效数字（支持小数、负号、千分位逗号）")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(p.onSurface)
+                    VStack(spacing: 4) {
+                        Text("10  →  壹拾元整")
+                        Text("12345.67  →  壹万贰仟叁佰肆拾伍元陆角柒分")
+                    }
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(p.onSurfaceMuted)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(Array(viewModel.numeralModeItems.enumerated()), id: \.element.id) { idx, item in
+                        if case .chineseNumeral(let kind, let value, _) = item {
+                            let isSelected = idx == viewModel.selectedIndex
+                            Button {
+                                viewModel.selectedIndex = idx
+                                onExecuteSearchItem(item, false)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(kind)
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(isSelected ? p.primary : p.onSurfaceMuted)
+                                        Text(value)
+                                            .font(.system(size: 18, weight: .medium))
+                                            .foregroundStyle(isSelected ? p.onSecondaryContainer : p.onSurface)
+                                            .lineLimit(2)
+                                    }
+
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 12)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .fill(isSelected ? p.secondaryContainer : p.surfaceContainerLow)
+                                )
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    Spacer()
+                }
+                .padding(14)
+            }
+        }
+    }
+
+    // MARK: - MD3 Split Clipboard View
+
+    private func clipboardSplitBody(_ p: MD3Palette) -> some View {
+        Group {
+            if viewModel.filteredClipboardItems.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "doc.on.clipboard")
+                        .font(.system(size: 24, weight: .regular))
+                        .foregroundStyle(p.onSurfaceMuted)
+                    Text(viewModel.query.isEmpty ? "暂无剪切板历史" : "无匹配记录")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(p.onSurfaceVariant)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                HStack(spacing: 0) {
+                    clipboardListPane(p)
+                        .frame(width: 280)
+                        .background(p.surfaceContainerLow)
+                    MD3VerticalDivider()
+                    clipboardPreviewPane(p)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(p.surfaceContainerLowest)
+                }
+            }
+        }
+    }
+
+    private func clipboardListPane(_ p: MD3Palette) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    ForEach(Array(viewModel.filteredClipboardItems.enumerated()), id: \.element.id) { idx, item in
+                        clipboardRow(item: item, index: idx, isSelected: idx == viewModel.selectedIndex, p: p)
+                            .id(item.id)
+                    }
+                }
+                .padding(8)
+            }
+            .scrollIndicators(.hidden)
+            .scrollContentBackground(.hidden)
+            .onChange(of: viewModel.selectedIndex) { _, newIdx in
+                if viewModel.filteredClipboardItems.indices.contains(newIdx) {
+                    withAnimation(.easeOut(duration: 0.08)) {
+                        proxy.scrollTo(viewModel.filteredClipboardItems[newIdx].id, anchor: .center)
+                    }
+                }
+            }
+        }
+    }
+
+    private func clipboardRow(item: ClipboardItem, index: Int, isSelected: Bool, p: MD3Palette) -> some View {
+        Button {
+            viewModel.selectedIndex = index
+            onPasteClipboardItem(item, AppSettingsStore.shared.data.clipboardAutoPaste)
+        } label: {
+            HStack(spacing: 9) {
+                clipboardLeadingVisual(item, isSelected: isSelected, p: p)
+
+                VStack(alignment: .leading, spacing: 1.5) {
+                    HStack(spacing: 4) {
+                        if item.isPinned {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 8.5))
+                                .foregroundStyle(p.primary)
+                        }
+                        Text(item.previewTitle)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(isSelected ? p.onSecondaryContainer : p.onSurface)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+
+                    HStack(spacing: 4) {
+                        if item.kind == .image, let w = item.imageWidth, let h = item.imageHeight {
+                            Text("\(w)×\(h)")
+                        } else if let app = item.sourceAppName, !app.isEmpty {
+                            Text(app)
+                        }
+                        Text(relativeTimeString(from: item.createdAt))
+                    }
+                    .font(.system(size: 10))
+                    .foregroundStyle(isSelected ? p.onSecondaryContainer.opacity(0.72) : p.onSurfaceMuted)
+                    .lineLimit(1)
+                }
+
+                Spacer(minLength: 2)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(isSelected ? p.secondaryContainer : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onTapGesture(count: 1) {
+            viewModel.selectedIndex = index
+        }
+        .simultaneousGesture(
+            TapGesture(count: 2).onEnded {
+                viewModel.selectedIndex = index
+                onPasteClipboardItem(item, AppSettingsStore.shared.data.clipboardAutoPaste)
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func clipboardLeadingVisual(_ item: ClipboardItem, isSelected: Bool, p: MD3Palette) -> some View {
+        let fg = isSelected ? p.primary : p.onSurfaceVariant
+        switch item.kind {
+        case .text:
+            Image(systemName: "doc.text")
+                .font(.system(size: 12))
+                .foregroundStyle(fg)
+                .frame(width: 26, height: 26)
+        case .image:
+            if let thumb = ClipboardManager.shared.thumbnail(for: item) {
+                Image(nsImage: thumb)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: 28, height: 28)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(p.outlineVariant, lineWidth: 1)
+                    )
+            } else {
+                Image(systemName: "photo")
+                    .font(.system(size: 12))
+                    .foregroundStyle(fg)
+                    .frame(width: 26, height: 26)
+            }
+        case .file:
+            Image(systemName: "folder")
+                .font(.system(size: 12))
+                .foregroundStyle(fg)
+                .frame(width: 26, height: 26)
+        }
+    }
+
+    @ViewBuilder
+    private func clipboardPreviewPane(_ p: MD3Palette) -> some View {
+        if let item = viewModel.selectedClipboardItem {
+            VStack(alignment: .leading, spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        switch item.kind {
+                        case .text:
+                            let text = item.text ?? ""
+                            Text(text)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(p.onSurface)
+                                .lineSpacing(2)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                            let autoDecodes = TextTransformCodec.autoDetectDecodes(text)
+                            ForEach(autoDecodes) { decoded in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    MD3ChipBadge(text: decoded.badge, highlighted: true)
+                                    Text(decoded.output)
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundStyle(p.onSurface)
+                                        .textSelection(.enabled)
+                                        .padding(10)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(
+                                            p.surfaceContainerLow,
+                                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        )
+                                }
+                            }
+
+                        case .image:
+                            if let img = ClipboardManager.shared.loadImage(for: item) {
+                                Image(nsImage: img)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fit)
+                                    .frame(maxWidth: .infinity, maxHeight: 240)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .strokeBorder(p.outlineVariant, lineWidth: 1)
+                                    )
+                            } else {
+                                Text("图片文件不可用")
+                                    .foregroundStyle(p.onSurfaceMuted)
+                            }
+
+                            let imgTransState = viewModel.imageTranslationStates[item.id]
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    Button {
+                                        viewModel.translateClipboardImage(item)
+                                    } label: {
+                                        HStack(spacing: 5) {
+                                            if case .loading = imgTransState {
+                                                ProgressView().controlSize(.mini)
+                                            } else if case .streaming = imgTransState {
+                                                ProgressView().controlSize(.mini)
+                                            } else {
+                                                Image(systemName: "character.book.closed")
+                                                    .font(.system(size: 11))
+                                            }
+                                            Text(imgTransState == nil ? "Bilibili 翻译图片" : "重新翻译图片")
+                                        }
+                                    }
+                                    .buttonStyle(MD3TonalButtonStyle())
+
+                                    Spacer()
+
+                                    if let copyable = imgTransState?.copyableText, !copyable.isEmpty {
+                                        Button("复制译文") {
+                                            ClipboardManager.shared.copyPlainText(copyable, recordInHistory: true)
+                                            viewModel.showToast("已复制图片译文")
+                                        }
+                                        .buttonStyle(MD3OutlinedButtonStyle())
+                                    }
+                                }
+
+                                if let state = imgTransState {
+                                    switch state {
+                                    case .idle:
+                                        EmptyView()
+                                    case .loading:
+                                        Text("正在调用 Bilibili Index-Translate 识图翻译…")
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(p.onSurfaceMuted)
+                                    case .streaming(let partial):
+                                        Text(partial)
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(p.onSurface)
+                                            .textSelection(.enabled)
+                                            .padding(10)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .background(p.surfaceContainerLow, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    case .success(let output):
+                                        Text(output.translatedText)
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(p.onSurface)
+                                            .textSelection(.enabled)
+                                            .padding(10)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .background(p.surfaceContainerLow, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    case .failure(let msg):
+                                        Text(msg)
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(p.error)
+                                    }
+                                }
+                            }
+
+                            if let ocr = item.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines), !ocr.isEmpty {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack {
+                                        Text("图片识别文字 (OCR)")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(p.onSurfaceVariant)
+                                        Spacer()
+                                        Button("复制文字") {
+                                            ClipboardManager.shared.copyPlainText(ocr, recordInHistory: true)
+                                            viewModel.showToast("已复制 OCR 文字")
+                                        }
+                                        .buttonStyle(.plain)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(p.primary)
+                                    }
+
+                                    Text(ocr)
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(p.onSurface)
+                                        .textSelection(.enabled)
+                                        .padding(10)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(p.surfaceContainerLow, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                }
+                            }
+
+                        case .file:
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(item.filePaths ?? [], id: \.self) { path in
+                                    HStack(spacing: 8) {
+                                        Image(nsImage: NSWorkspace.shared.icon(forFile: path))
+                                            .resizable()
+                                            .frame(width: 22, height: 22)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(URL(fileURLWithPath: path).lastPathComponent)
+                                                .font(.system(size: 12.5, weight: .medium))
+                                                .foregroundStyle(p.onSurface)
+                                            Text(path)
+                                                .font(.system(size: 10.5))
+                                                .foregroundStyle(p.onSurfaceMuted)
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(14)
+                }
+                .scrollIndicators(.hidden)
+                .scrollContentBackground(.hidden)
+
+                MD3Divider()
+
+                HStack(spacing: 8) {
+                    HStack(spacing: 5) {
+                        if let app = item.sourceAppName {
+                            Text(app)
+                                .fontWeight(.medium)
+                                .foregroundStyle(p.onSurfaceVariant)
+                        }
+                        Text(formattedDate(item.createdAt))
+                            .foregroundStyle(p.onSurfaceMuted)
+                        if item.kind == .text, let text = item.text {
+                            Text("· \(text.count) 字")
+                                .foregroundStyle(p.onSurfaceMuted)
+                        } else if item.kind == .image, let w = item.imageWidth, let h = item.imageHeight {
+                            Text("· \(w)×\(h)")
+                                .foregroundStyle(p.onSurfaceMuted)
+                        }
+                    }
+                    .font(.system(size: 10.5))
+                    .lineLimit(1)
+
+                    Spacer()
+
+                    Button {
+                        ClipboardManager.shared.togglePin(item)
+                    } label: {
+                        Image(systemName: item.isPinned ? "pin.slash" : "pin")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(item.isPinned ? p.primary : p.onSurfaceVariant)
+                            .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .help(item.isPinned ? "取消置顶 (⌘P)" : "置顶 (⌘P)")
+
+                    Button(role: .destructive) {
+                        ClipboardManager.shared.delete(item)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(p.onSurfaceVariant)
+                            .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .help("删除 (⌘⌫)")
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+            }
+        } else {
+            Text("选择一条记录以预览")
+                .font(.system(size: 12.5))
+                .foregroundStyle(p.onSurfaceMuted)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    // MARK: - MD3 Bottom Bar
+
+    private func bottomStatusBar(_ p: MD3Palette) -> some View {
+        HStack(spacing: 14) {
+            switch viewModel.mode {
+            case .search:
+                MD3KeyHint("↩", "打开")
+                MD3KeyHint("⌘↩", "Finder")
+                MD3KeyHint("Tab", "剪切板")
+            case .clipboard:
+                MD3KeyHint("↩", AppSettingsStore.shared.data.clipboardAutoPaste ? "粘贴" : "复制")
+                MD3KeyHint("⌘P", "置顶")
+                MD3KeyHint("⌘⌫", "删除")
+                MD3KeyHint("Tab", "启动器")
+            case .chineseNumeral:
+                MD3KeyHint("↑↓", "切换格式")
+                MD3KeyHint("↩", "复制")
+                MD3KeyHint("Esc", "返回")
+            case .snippets:
+                if viewModel.isEditingSnippet {
+                    MD3KeyHint("⌘↩", "保存")
+                    MD3KeyHint("Esc", "取消")
+                } else {
+                    MD3KeyHint("↩", AppSettingsStore.shared.data.clipboardAutoPaste ? "粘贴" : "复制")
+                    MD3KeyHint("⌘N", "新建")
+                    MD3KeyHint("⌘E", "编辑")
+                    MD3KeyHint("⌘P", "置顶")
+                }
+            }
+
+            Spacer()
+
+            Button(action: onOpenSettings) {
+                MD3KeyHint("⌘,", "设置")
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 34)
+        .background(p.surfaceContainerLow)
+    }
+
+    private func relativeTimeString(from date: Date) -> String {
+        let diff = Int(Date().timeIntervalSince(date))
+        if diff < 60 { return "刚刚" }
+        if diff < 3600 { return "\(diff / 60)m" }
+        if diff < 86400 { return "\(diff / 3600)h" }
+        return "\(diff / 86400)d"
+    }
+
+    private func formattedDate(_ date: Date) -> String {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MM-dd HH:mm"
+        return fmt.string(from: date)
+    }
+}

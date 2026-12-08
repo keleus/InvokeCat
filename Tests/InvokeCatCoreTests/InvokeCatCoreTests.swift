@@ -1,0 +1,350 @@
+import XCTest
+@testable import InvokeCatCore
+
+final class InvokeCatCoreTests: XCTestCase {
+    // MARK: - Chinese Numeral Converter Tests
+
+    func testChineseNumeralBasicAndFinancial() {
+        XCTAssertEqual(ChineseNumeralConverter.convert("0")?.financialUppercase, "零元整")
+        XCTAssertEqual(ChineseNumeralConverter.convert("0.00")?.financialUppercase, "零元整")
+        XCTAssertEqual(ChineseNumeralConverter.convert("10")?.financialUppercase, "壹拾元整")
+        XCTAssertEqual(ChineseNumeralConverter.convert("100")?.financialUppercase, "壹佰元整")
+        XCTAssertEqual(ChineseNumeralConverter.convert("1005")?.financialUppercase, "壹仟零伍元整")
+        XCTAssertEqual(ChineseNumeralConverter.convert("10005")?.financialUppercase, "壹万零伍元整")
+        XCTAssertEqual(ChineseNumeralConverter.convert("101010")?.financialUppercase, "壹拾万壹仟零壹拾元整")
+        XCTAssertEqual(ChineseNumeralConverter.convert("100000000")?.financialUppercase, "壹亿元整")
+        XCTAssertEqual(ChineseNumeralConverter.convert("100000001")?.financialUppercase, "壹亿零壹元整")
+        XCTAssertEqual(ChineseNumeralConverter.convert("100010000")?.financialUppercase, "壹亿零壹万元整")
+        XCTAssertEqual(ChineseNumeralConverter.convert("12345.67")?.financialUppercase, "壹万贰仟叁佰肆拾伍元陆角柒分")
+        XCTAssertEqual(ChineseNumeralConverter.convert("10.05")?.financialUppercase, "壹拾元零伍分")
+        XCTAssertEqual(ChineseNumeralConverter.convert("10.50")?.financialUppercase, "壹拾元伍角整")
+        XCTAssertEqual(ChineseNumeralConverter.convert("0.05")?.financialUppercase, "伍分")
+        XCTAssertEqual(ChineseNumeralConverter.convert("0.5")?.financialUppercase, "伍角整")
+        XCTAssertEqual(ChineseNumeralConverter.convert("-1,234.56")?.financialUppercase, "负壹仟贰佰叁拾肆元伍角陆分")
+        XCTAssertEqual(ChineseNumeralConverter.convert("¥12.345")?.financialUppercase, "壹拾贰元叁角肆分伍厘")
+    }
+
+    func testChineseNumeralUpperAndLower() {
+        let res = ChineseNumeralConverter.convert("12345.67")
+        XCTAssertEqual(res?.numeralUppercase, "壹万贰仟叁佰肆拾伍点陆柒")
+        XCTAssertEqual(res?.numeralLowercase, "一万二千三百四十五点六七")
+
+        let ten = ChineseNumeralConverter.convert("12")
+        XCTAssertEqual(ten?.numeralUppercase, "壹拾贰")
+        XCTAssertEqual(ten?.numeralLowercase, "十二")
+    }
+
+    func testChineseNumeralPrefixedQuery() {
+        XCTAssertEqual(ChineseNumeralConverter.convertFromQuery("dx 8800")?.financialUppercase, "捌仟捌佰元整")
+        XCTAssertEqual(ChineseNumeralConverter.convertFromQuery("大写 100.5")?.financialUppercase, "壹佰元伍角整")
+        XCTAssertNil(ChineseNumeralConverter.convertFromQuery("safari"))
+    }
+
+    // MARK: - Base64 Codec & Smart Detection Tests
+
+    func testBase64DetectValidStrings() {
+        XCTAssertEqual(Base64Codec.detectAndDecode("SGVsbG8gV29ybGQ=")?.decodedText, "Hello World")
+        XCTAssertEqual(Base64Codec.detectAndDecode("aGVsbG8=")?.decodedText, "hello")
+        XCTAssertEqual(Base64Codec.detectAndDecode("5L2g5aW9")?.decodedText, "你好")
+        XCTAssertEqual(Base64Codec.detectAndDecode("aHR0cHM6Ly9leGFtcGxlLmNvbQ==")?.decodedText, "https://example.com")
+        XCTAssertEqual(Base64Codec.detectAndDecode("eyJhIjoxfQ")?.decodedText, "{\"a\":1}")
+        XCTAssertEqual(Base64Codec.encode("InvokeCat"), "SW52b2tlQ2F0")
+        XCTAssertEqual(Base64Codec.detectAndDecode("SW52b2tlQ2F0")?.decodedText, "InvokeCat")
+    }
+
+    func testBase64RejectPlainWordsAndNoise() {
+        XCTAssertNil(Base64Codec.detectAndDecode("test"))
+        XCTAssertNil(Base64Codec.detectAndDecode("hello"))
+        XCTAssertNil(Base64Codec.detectAndDecode("world"))
+        XCTAssertNil(Base64Codec.detectAndDecode("12345678"))
+        XCTAssertNil(Base64Codec.detectAndDecode("AAAA"))
+        XCTAssertNil(Base64Codec.detectAndDecode("hello world"))
+        XCTAssertNil(Base64Codec.detectAndDecode("abc"))
+    }
+
+    // MARK: - Language Detection Tests
+
+    func testLanguageDetectionAgainstChineseSystem() {
+        let enWord = LanguageDetector.analyze("serendipity", targetLanguageCode: "zh-Hans")
+        XCTAssertNotNil(enWord)
+        XCTAssertEqual(enWord?.detectedCode, "en")
+        XCTAssertEqual(enWord?.isDifferentFromTarget, true)
+        XCTAssertEqual(enWord?.isSingleWordOrShortPhrase, true)
+
+        let zhSentence = LanguageDetector.analyze("今天天气真不错", targetLanguageCode: "zh-Hans")
+        XCTAssertNotNil(zhSentence)
+        XCTAssertEqual(zhSentence?.detectedCode, "zh-Hans")
+        XCTAssertEqual(zhSentence?.isDifferentFromTarget, false)
+
+        let jaSentence = LanguageDetector.analyze("こんにちは世界", targetLanguageCode: "zh-Hans")
+        XCTAssertEqual(jaSentence?.detectedCode, "ja")
+        XCTAssertEqual(jaSentence?.isDifferentFromTarget, true)
+
+        let koSentence = LanguageDetector.analyze("안녕하세요", targetLanguageCode: "zh-Hans")
+        XCTAssertEqual(koSentence?.detectedCode, "ko")
+        XCTAssertEqual(koSentence?.isDifferentFromTarget, true)
+
+        // Numbers & URLs should not trigger translation
+        XCTAssertNil(LanguageDetector.analyze("12345.67", targetLanguageCode: "zh-Hans"))
+        XCTAssertNil(LanguageDetector.analyze("https://github.com/apple/swift", targetLanguageCode: "zh-Hans"))
+    }
+
+    // MARK: - Fuzzy Matcher & Pinyin Tests
+
+    func testFuzzyMatcherAndPinyin() {
+        let exact = FuzzyMatcher.score(query: "Safari", candidate: "Safari")
+        let subseq = FuzzyMatcher.score(query: "sfr", candidate: "Safari")
+        XCTAssertNotNil(exact)
+        XCTAssertNotNil(subseq)
+        XCTAssertGreaterThan(exact!, subseq!)
+
+        let pinyin = FuzzyMatcher.pinyinForms(for: "微信")
+        XCTAssertEqual(pinyin.full, "weixin")
+        XCTAssertEqual(pinyin.initials, "wx")
+
+        XCTAssertEqual(FuzzyMatcher.acronym(for: "Visual Studio Code"), "vsc")
+    }
+
+    // MARK: - LLM Endpoint URL Resolution Tests
+
+    func testLLMEndpointResolution() {
+        XCTAssertEqual(
+            LLMTranslateService.resolvedEndpointURL(from: "https://api.openai.com/v1")?.absoluteString,
+            "https://api.openai.com/v1/chat/completions"
+        )
+        XCTAssertEqual(
+            LLMTranslateService.resolvedEndpointURL(from: "https://api.deepseek.com/v1/")?.absoluteString,
+            "https://api.deepseek.com/v1/chat/completions"
+        )
+        XCTAssertEqual(
+            LLMTranslateService.resolvedEndpointURL(from: "http://localhost:11434/v1/chat/completions")?.absoluteString,
+            "http://localhost:11434/v1/chat/completions"
+        )
+    }
+
+    // MARK: - TextTransformCodec (URL / JWT / Unicode / HTML / Hex / JSON / Timestamp / Hash)
+
+    func testURLTransformAndDetection() {
+        let encoded = TextTransformCodec.urlEncodeComponent("你好 世界&a=1")
+        XCTAssertEqual(encoded, "%E4%BD%A0%E5%A5%BD%20%E4%B8%96%E7%95%8C%26a%3D1")
+        XCTAssertEqual(TextTransformCodec.detectAndDecodeURL(encoded), "你好 世界&a=1")
+        XCTAssertEqual(
+            TextTransformCodec.urlEncodeFull("https://example.com/search?q=你好"),
+            "https://example.com/search?q=%E4%BD%A0%E5%A5%BD"
+        )
+        XCTAssertNil(TextTransformCodec.detectAndDecodeURL("plain text without percent"))
+    }
+
+    func testJWTUnicodeHTMLHexJSONTimestampAndHashes() {
+        // JWT
+        let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTYiLCJuYW1lIjoiSW52b2tlQ2F0In0.signature"
+        let decodedJWT = TextTransformCodec.decodeJWT(jwt)
+        XCTAssertNotNil(decodedJWT)
+        XCTAssertTrue(decodedJWT!.contains("InvokeCat"))
+        XCTAssertTrue(decodedJWT!.contains("HS256"))
+
+        // Unicode
+        let uni = TextTransformCodec.encodeUnicode("你好A")
+        XCTAssertEqual(uni, "\\u4f60\\u597dA")
+        XCTAssertEqual(TextTransformCodec.detectAndDecodeUnicode(uni), "你好A")
+
+        // HTML Entities
+        let html = TextTransformCodec.encodeHTML("<div class=\"a\">&</div>")
+        XCTAssertEqual(html, "&lt;div class=&quot;a&quot;&gt;&amp;&lt;/div&gt;")
+        XCTAssertEqual(TextTransformCodec.detectAndDecodeHTML(html), "<div class=\"a\">&</div>")
+        XCTAssertEqual(TextTransformCodec.detectAndDecodeHTML("&#x4E2D;&#25991;"), "中文")
+
+        // Hex
+        XCTAssertEqual(TextTransformCodec.encodeHex("Hello"), "48656c6c6f")
+        XCTAssertEqual(TextTransformCodec.detectAndDecodeHex("0x48656c6c6f"), "Hello")
+        XCTAssertEqual(TextTransformCodec.detectAndDecodeHex("48656c6c6f"), "Hello")
+        XCTAssertNil(TextTransformCodec.detectAndDecodeHex("1733628000"))
+
+        // JSON
+        let pretty = TextTransformCodec.formatJSON("{\"b\":2,\"a\":1}", pretty: true)
+        XCTAssertNotNil(pretty)
+        XCTAssertTrue(pretty!.contains("\n"))
+        XCTAssertEqual(TextTransformCodec.formatJSON("{ \"b\": 2, \"a\": 1 }", pretty: false), "{\"a\":1,\"b\":2}")
+
+        // Timestamp
+        XCTAssertNotNil(TextTransformCodec.detectAndConvertTimestamp("1733628000"))
+        XCTAssertNotNil(TextTransformCodec.detectAndConvertTimestamp("1733628000000"))
+        XCTAssertNotNil(TextTransformCodec.convertDateStringToTimestamp("2026-12-08 12:00:00"))
+
+        // Hashes
+        XCTAssertEqual(TextTransformCodec.md5Hex("hello"), "5d41402abc4b2a76b9719d911017c592")
+        XCTAssertEqual(
+            TextTransformCodec.sha256Hex("hello"),
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        )
+    }
+
+    func testSecondaryMenuChainedBase64ToURLDecode() {
+        // Base64(URLEncode("你好")) = "JUU0JUJEJUEwJUU1JUE1JUJE"
+        let b64OfURL = Base64Codec.encode(TextTransformCodec.urlEncodeComponent("你好"))
+        let level1 = TextTransformCodec.autoDetectDecodes(b64OfURL)
+        XCTAssertEqual(level1.first?.kind, .base64Decode)
+        XCTAssertEqual(level1.first?.output, "%E4%BD%A0%E5%A5%BD")
+
+        // Pressing -> on Base64 decoded result populates secondary menu with URL Decode at top!
+        let level2 = TextTransformCodec.secondaryMenuCandidates(for: level1.first!.output)
+        XCTAssertEqual(level2.first?.kind, .urlDecode)
+        XCTAssertEqual(level2.first?.output, "你好")
+        XCTAssertTrue(level2.contains(where: { $0.kind == .urlEncodeComponent }))
+        XCTAssertTrue(level2.contains(where: { $0.kind == .md5Hash }))
+        XCTAssertTrue(level2.contains(where: { $0.kind == .sha256Hash }))
+    }
+
+    func testDefaultHotKeys() {
+        XCTAssertEqual(HotKeyCombo.defaultLauncher.displayString, "⌥Space")
+        XCTAssertEqual(HotKeyCombo.defaultClipboard.displayString, "⇧⌘V")
+        XCTAssertEqual(HotKeyCombo.defaultSelection.displayString, "⌥D")
+
+        let defaults = AppSettingsData()
+        XCTAssertEqual(defaults.resolvedTriggerMode, .hoverIcon)
+        XCTAssertEqual(defaults.resolvedSelectionMouseButton, .middle)
+        XCTAssertEqual(SelectionMouseButton.middle.rawValue, 2)
+        XCTAssertEqual(SelectionMouseButton.back.rawValue, 3)
+        XCTAssertEqual(SelectionMouseButton.forward.rawValue, 4)
+    }
+
+    func testMultiLLMChannelsAndEmptyAPIKey() {
+        var settings = AppSettingsData()
+        // Default: no LLM channels enabled
+        XCTAssertTrue(settings.activeLLMChannels.isEmpty)
+
+        // Adding channel with empty API key is allowed and ready when enabled
+        let localChannel = LLMChannelConfig(
+            name: "Ollama",
+            isEnabled: true,
+            baseURL: "http://localhost:11434/v1",
+            apiKey: "",
+            model: "qwen2.5:7b"
+        )
+        let disabledChannel = LLMChannelConfig(
+            name: "DeepSeek",
+            isEnabled: false,
+            baseURL: "https://api.deepseek.com/v1",
+            apiKey: "sk-test",
+            model: "deepseek-chat"
+        )
+        settings.llmChannels = [localChannel, disabledChannel]
+        XCTAssertEqual(settings.activeLLMChannels.count, 1)
+        XCTAssertEqual(settings.activeLLMChannels.first?.name, "Ollama")
+    }
+
+    func testClipboardImageOCRSearchable() {
+        let item = ClipboardItem(
+            kind: .image,
+            imageFilename: "test.png",
+            imageWidth: 800,
+            imageHeight: 600,
+            ocrText: "发票金额 壹拾元整",
+            contentHash: "abc"
+        )
+        XCTAssertTrue(item.searchableText.contains("发票金额"))
+        XCTAssertEqual(item.previewTitle, "发票金额 壹拾元整")
+    }
+
+    func testBilibiliTranslatePromptAndThinkStripping() {
+        XCTAssertEqual(
+            BilibiliTranslateService.buildTextPrompt(text: "Hello", targetLanguage: "zh-Hans"),
+            "请将以下文本翻译为中文，直接输出翻译结果，不要进行任何解释。\n\nHello"
+        )
+        XCTAssertEqual(
+            BilibiliTranslateService.buildImagePrompt(targetLanguage: "zh-Hans"),
+            "请将图片中的文本翻译为中文，直接输出翻译结果，不要进行任何解释。"
+        )
+        XCTAssertEqual(
+            BilibiliTranslateService.stripThinkTags("<think>internal reasoning</think>\n你好世界"),
+            "你好世界"
+        )
+        XCTAssertEqual(AppSettingsData().resolvedBilibiliEnabled, true)
+        XCTAssertEqual(AppSettingsData().resolvedBilibiliModel, .flagship35B)
+    }
+
+    func testEncryptedSnippetVaultRoundTripAndZeroPlaintextOnDisk() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("invokecat-vault-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let vaultURL = tmpDir.appendingPathComponent("snippets.vault")
+        let saltURL = tmpDir.appendingPathComponent("vault.salt")
+        let secretCard = "6225880123458842"
+        let secretKey = "sk-live-super-secret-9999"
+
+        let store1 = SnippetStore(vaultURL: vaultURL, saltURL: saltURL, deviceSecretOverride: "device-A:user")
+        let added = store1.add(title: "招商银行卡", keyword: "cmb", content: secretCard, isSensitive: true, isPinned: true)
+        _ = store1.add(title: "OpenAI 密钥", keyword: "oa", content: secretKey, isSensitive: true)
+
+        XCTAssertEqual(added.maskedPreview, "622••••••••8842")
+
+        // Verify disk file is encrypted binary and does NOT contain plaintext secrets
+        let rawOnDisk = try Data(contentsOf: vaultURL)
+        let rawString = String(data: rawOnDisk, encoding: .utf8) ?? ""
+        XCTAssertFalse(rawString.contains(secretCard))
+        XCTAssertFalse(rawString.contains(secretKey))
+
+        // Verify same device key decrypts cleanly
+        let store2 = SnippetStore(vaultURL: vaultURL, saltURL: saltURL, deviceSecretOverride: "device-A:user")
+        XCTAssertEqual(store2.items.count, 2)
+        XCTAssertEqual(store2.search(query: "zhaoshang").first?.content, secretCard)
+        XCTAssertEqual(store2.search(query: "cmb").first?.content, secretCard)
+        XCTAssertEqual(store2.search(query: "oa").first?.content, secretKey)
+
+        // Verify a different device UUID cannot decrypt the vault
+        let storeOtherDevice = SnippetStore(vaultURL: vaultURL, saltURL: saltURL, deviceSecretOverride: "device-B:attacker")
+        XCTAssertTrue(storeOtherDevice.items.isEmpty)
+    }
+
+    func testTranslationChannelPriorityOrder() {
+        var settings = AppSettingsData()
+        // Default #1 priority is Bilibili
+        XCTAssertEqual(settings.enabledTranslationChannelsInPriorityOrder.first?.id, "bilibili")
+
+        // Move Google above Bilibili
+        settings.moveTranslationChannel(id: "google", delta: -1)
+        XCTAssertEqual(settings.enabledTranslationChannelsInPriorityOrder.first?.id, "google")
+
+        // Disable Google -> falls back to next enabled channel (Bilibili)
+        settings.googleEnabled = false
+        XCTAssertEqual(settings.enabledTranslationChannelsInPriorityOrder.first?.id, "bilibili")
+    }
+
+    func testLauncherUsageStoreFrecencyAndLegacyMigration() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("invokecat-usage-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let usageURL = tmpDir.appendingPathComponent("launcher_usage.json")
+        let legacyURL = tmpDir.appendingPathComponent("app_usage.json")
+
+        // Write legacy app_usage.json and ensure migration into unified store
+        let legacyData = try JSONEncoder().encode(["/Applications/Safari.app": 4])
+        try legacyData.write(to: legacyURL)
+
+        let store = LauncherUsageStore(fileURL: usageURL, legacyAppUsageURL: legacyURL)
+        XCTAssertEqual(store.count(for: "app:/Applications/Safari.app"), 4)
+
+        // Frequently used app outranks rarely used built-in feature
+        store.recordUsage(for: "action:clipboard")
+        XCTAssertGreaterThan(
+            store.frecencyScore(for: "app:/Applications/Safari.app"),
+            store.frecencyScore(for: "action:clipboard")
+        )
+
+        // If built-in feature is used more often, it rises above the app
+        for _ in 0..<5 {
+            store.recordUsage(for: "action:chineseNumeral")
+        }
+        XCTAssertGreaterThan(
+            store.frecencyScore(for: "action:chineseNumeral"),
+            store.frecencyScore(for: "app:/Applications/Safari.app")
+        )
+
+        // Verify persistence across reloads
+        let reloaded = LauncherUsageStore(fileURL: usageURL, legacyAppUsageURL: nil)
+        XCTAssertEqual(reloaded.count(for: "action:chineseNumeral"), 5)
+        XCTAssertEqual(reloaded.count(for: "app:/Applications/Safari.app"), 4)
+    }
+}

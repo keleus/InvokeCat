@@ -1,0 +1,481 @@
+import Foundation
+import Carbon
+
+public struct HotKeyCombo: Codable, Equatable, Hashable, Sendable {
+    public var keyCode: UInt32
+    public var modifiers: UInt32 // Carbon modifier flags (cmdKey, optionKey, controlKey, shiftKey)
+
+    public init(keyCode: UInt32, modifiers: UInt32) {
+        self.keyCode = keyCode
+        self.modifiers = modifiers
+    }
+
+    public static let defaultLauncher = HotKeyCombo(
+        keyCode: UInt32(kVK_Space),
+        modifiers: UInt32(optionKey)
+    )
+
+    public static let defaultClipboard = HotKeyCombo(
+        keyCode: UInt32(kVK_ANSI_V),
+        modifiers: UInt32(shiftKey | cmdKey)
+    )
+
+    public static let defaultSelection = HotKeyCombo(
+        keyCode: UInt32(kVK_ANSI_D),
+        modifiers: UInt32(optionKey)
+    )
+
+    public static let legacyDefaultClipboard = HotKeyCombo(
+        keyCode: UInt32(kVK_ANSI_V),
+        modifiers: UInt32(optionKey)
+    )
+
+    public var displayString: String {
+        var parts: [String] = []
+        if modifiers & UInt32(controlKey) != 0 { parts.append("⌃") }
+        if modifiers & UInt32(optionKey) != 0 { parts.append("⌥") }
+        if modifiers & UInt32(shiftKey) != 0 { parts.append("⇧") }
+        if modifiers & UInt32(cmdKey) != 0 { parts.append("⌘") }
+        parts.append(Self.keyName(for: keyCode))
+        return parts.joined()
+    }
+
+    public static func keyName(for keyCode: UInt32) -> String {
+        switch Int(keyCode) {
+        case kVK_Space: return "Space"
+        case kVK_Return: return "↩"
+        case kVK_Tab: return "⇥"
+        case kVK_Escape: return "⎋"
+        case kVK_Delete: return "⌫"
+        case kVK_ANSI_A: return "A"
+        case kVK_ANSI_B: return "B"
+        case kVK_ANSI_C: return "C"
+        case kVK_ANSI_D: return "D"
+        case kVK_ANSI_E: return "E"
+        case kVK_ANSI_F: return "F"
+        case kVK_ANSI_G: return "G"
+        case kVK_ANSI_H: return "H"
+        case kVK_ANSI_I: return "I"
+        case kVK_ANSI_J: return "J"
+        case kVK_ANSI_K: return "K"
+        case kVK_ANSI_L: return "L"
+        case kVK_ANSI_M: return "M"
+        case kVK_ANSI_N: return "N"
+        case kVK_ANSI_O: return "O"
+        case kVK_ANSI_P: return "P"
+        case kVK_ANSI_Q: return "Q"
+        case kVK_ANSI_R: return "R"
+        case kVK_ANSI_S: return "S"
+        case kVK_ANSI_T: return "T"
+        case kVK_ANSI_U: return "U"
+        case kVK_ANSI_V: return "V"
+        case kVK_ANSI_W: return "W"
+        case kVK_ANSI_X: return "X"
+        case kVK_ANSI_Y: return "Y"
+        case kVK_ANSI_Z: return "Z"
+        case kVK_ANSI_0: return "0"
+        case kVK_ANSI_1: return "1"
+        case kVK_ANSI_2: return "2"
+        case kVK_ANSI_3: return "3"
+        case kVK_ANSI_4: return "4"
+        case kVK_ANSI_5: return "5"
+        case kVK_ANSI_6: return "6"
+        case kVK_ANSI_7: return "7"
+        case kVK_ANSI_8: return "8"
+        case kVK_ANSI_9: return "9"
+        case kVK_F1: return "F1"
+        case kVK_F2: return "F2"
+        case kVK_F3: return "F3"
+        case kVK_F4: return "F4"
+        case kVK_F5: return "F5"
+        case kVK_F6: return "F6"
+        case kVK_F7: return "F7"
+        case kVK_F8: return "F8"
+        case kVK_F9: return "F9"
+        case kVK_F10: return "F10"
+        case kVK_F11: return "F11"
+        case kVK_F12: return "F12"
+        default: return "Key(\(keyCode))"
+        }
+    }
+}
+
+public enum WindowSurfaceStyle: String, Codable, CaseIterable, Identifiable, Sendable {
+    case solid
+    case liquidGlass
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .solid:
+            return "纯净实色（浅色白 / 深色灰）"
+        case .liquidGlass:
+            return "液态玻璃（Liquid Glass）"
+        }
+    }
+}
+
+public enum SelectionTriggerMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case hoverIcon
+    case clickIcon
+    case mouseButtonLongPress
+    case hotKey
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .hoverIcon: return "悬浮图标 · 鼠标经过（默认）"
+        case .clickIcon: return "悬浮图标 · 点击触发"
+        case .mouseButtonLongPress: return "长按鼠标按键（中键 / 后退键 / 前进键）"
+        case .hotKey: return "自定义快捷键触发"
+        }
+    }
+}
+
+public enum SelectionMouseButton: Int, Codable, CaseIterable, Identifiable, Sendable {
+    case middle = 2
+    case back = 3
+    case forward = 4
+
+    public var id: Int { rawValue }
+
+    public var title: String {
+        switch self {
+        case .middle: return "鼠标中键（滚轮按下）"
+        case .back: return "鼠标后退键（侧键 Back）"
+        case .forward: return "鼠标前进键（侧键 Forward）"
+        }
+    }
+}
+
+public struct LLMChannelConfig: Identifiable, Codable, Equatable, Hashable, Sendable {
+    public static let defaultPrompt = "你是一个精准、简洁的翻译和词典助手。将用户提供的文本准确翻译为目标语言；如果是单个单词或短语，请给出音标（如有）、常见词性与释义以及 1 个简短例句。不要输出多余寒暄。"
+
+    public var id: UUID
+    public var name: String
+    public var isEnabled: Bool
+    public var baseURL: String
+    public var apiKey: String // Allowed to be empty (e.g. local Ollama / proxy / keyless gateways)
+    public var model: String
+    public var systemPrompt: String
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        isEnabled: Bool = true,
+        baseURL: String,
+        apiKey: String = "",
+        model: String,
+        systemPrompt: String = LLMChannelConfig.defaultPrompt
+    ) {
+        self.id = id
+        self.name = name
+        self.isEnabled = isEnabled
+        self.baseURL = baseURL
+        self.apiKey = apiKey
+        self.model = model
+        self.systemPrompt = systemPrompt
+    }
+
+    /// A channel is ready whenever it is enabled and has a Base URL and Model (API Key may be empty).
+    public var isReady: Bool {
+        isEnabled
+            && !baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+public struct ResolvedTranslationChannel: Identifiable, Equatable, Hashable, Sendable {
+    public let id: String // "bilibili", "google", "systemDictionary", or "llm:<uuid>"
+    public let name: String
+    public let subtitle: String
+    public let isEnabled: Bool
+
+    public init(id: String, name: String, subtitle: String, isEnabled: Bool) {
+        self.id = id
+        self.name = name
+        self.subtitle = subtitle
+        self.isEnabled = isEnabled
+    }
+}
+
+public struct AppSettingsData: Codable, Equatable, Sendable {
+    public var settingsSchemaVersion: Int? = 5
+
+    // Appearance
+    public var surfaceStyle: WindowSurfaceStyle? = .solid
+
+    // Onboarding
+    public var hasCompletedOnboarding: Bool? = false
+
+    // Hotkeys
+    public var launcherHotKey: HotKeyCombo = .defaultLauncher
+    public var clipboardHotKey: HotKeyCombo = .defaultClipboard
+
+    // Clipboard
+    public var clipboardEnabled: Bool = true
+    public var clipboardMaxItems: Int = 200
+    public var clipboardAutoPaste: Bool = true
+
+    // Selection (划词)
+    public var selectionEnabled: Bool = true
+    public var selectionTriggerMode: SelectionTriggerMode? = .hoverIcon
+    public var selectionMouseButton: SelectionMouseButton? = .middle
+    public var selectionLongPressMs: Int? = 300
+    public var selectionHotKey: HotKeyCombo? = .defaultSelection
+    public var selectionHoverToTrigger: Bool? = true
+    public var selectionUseCmdCFallback: Bool = true
+    public var showBubbleForSameLanguage: Bool = true
+    public var excludedBundleIDs: [String] = [
+        "com.1password.1password",
+        "com.apple.keychainaccess"
+    ]
+
+    // Target language override (empty = follow macOS system preferred language)
+    public var targetLanguageOverride: String = ""
+
+    // Built-in Translation Channels
+    public var dictionaryEnabled: Bool = true
+    public var bilibiliEnabled: Bool? = true
+    public var bilibiliModel: BilibiliTranslateModel? = .flagship35B
+    public var googleEnabled: Bool = true
+    public var googleOfficialAPIKey: String = ""
+
+    // Priority order of translation channel IDs (default: Bilibili #1, then Google, then System Dictionary, then custom LLMs)
+    public var translationChannelOrder: [String]? = ["bilibili", "google", "systemDictionary"]
+
+    // User-added LLM Channels (empty/disabled by default; once added & enabled, persists across sessions)
+    public var llmChannels: [LLMChannelConfig]? = []
+
+    // Legacy single-LLM fields kept optional for smooth migration
+    public var llmEnabled: Bool? = false
+    public var llmBaseURL: String? = nil
+    public var llmAPIKey: String? = nil
+    public var llmModel: String? = nil
+    public var llmSystemPrompt: String? = nil
+
+    public init() {}
+
+    public var resolvedSurfaceStyle: WindowSurfaceStyle {
+        surfaceStyle ?? .solid
+    }
+
+    public var resolvedHoverToTrigger: Bool {
+        resolvedTriggerMode == .hoverIcon
+    }
+
+    public var resolvedTriggerMode: SelectionTriggerMode {
+        if let mode = selectionTriggerMode { return mode }
+        return (selectionHoverToTrigger ?? true) ? .hoverIcon : .clickIcon
+    }
+
+    public var resolvedSelectionMouseButton: SelectionMouseButton {
+        selectionMouseButton ?? .middle
+    }
+
+    public var resolvedSelectionLongPressMs: Int {
+        selectionLongPressMs ?? 300
+    }
+
+    public var resolvedSelectionHotKey: HotKeyCombo {
+        selectionHotKey ?? .defaultSelection
+    }
+
+    public var resolvedBilibiliEnabled: Bool {
+        bilibiliEnabled ?? true
+    }
+
+    public var resolvedBilibiliModel: BilibiliTranslateModel {
+        bilibiliModel ?? .flagship35B
+    }
+
+    public static func llmChannelKey(_ id: UUID) -> String {
+        "llm:\(id.uuidString)"
+    }
+
+    /// Returns all known translation channels (built-in + custom LLMs) in user-defined priority order.
+    public var orderedTranslationChannels: [ResolvedTranslationChannel] {
+        var map: [String: ResolvedTranslationChannel] = [
+            "bilibili": ResolvedTranslationChannel(
+                id: "bilibili",
+                name: "Bilibili 翻译",
+                subtitle: resolvedBilibiliModel.rawValue,
+                isEnabled: resolvedBilibiliEnabled
+            ),
+            "google": ResolvedTranslationChannel(
+                id: "google",
+                name: "Google 翻译",
+                subtitle: googleOfficialAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "免费接口" : "官方 API",
+                isEnabled: googleEnabled
+            ),
+            "systemDictionary": ResolvedTranslationChannel(
+                id: "systemDictionary",
+                name: "系统词典",
+                subtitle: "macOS 离线词典（单词/短语）",
+                isEnabled: dictionaryEnabled
+            )
+        ]
+
+        for ch in resolvedLLMChannels {
+            let key = Self.llmChannelKey(ch.id)
+            let displayName = ch.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ch.model : ch.name
+            map[key] = ResolvedTranslationChannel(
+                id: key,
+                name: displayName,
+                subtitle: ch.model,
+                isEnabled: ch.isReady
+            )
+        }
+
+        let storedOrder = translationChannelOrder ?? ["bilibili", "google", "systemDictionary"]
+        var result: [ResolvedTranslationChannel] = []
+        var visited = Set<String>()
+
+        for key in storedOrder {
+            if let item = map[key], visited.insert(key).inserted {
+                result.append(item)
+            }
+        }
+        // Append any newly added channels not yet in storedOrder (keeping built-ins in canonical order first)
+        for defaultKey in ["bilibili", "google", "systemDictionary"] {
+            if let item = map[defaultKey], visited.insert(defaultKey).inserted {
+                result.append(item)
+            }
+        }
+        for ch in resolvedLLMChannels {
+            let key = Self.llmChannelKey(ch.id)
+            if let item = map[key], visited.insert(key).inserted {
+                result.append(item)
+            }
+        }
+        return result
+    }
+
+    /// Enabled translation channels in priority order (the first one is the sole default channel used on selection).
+    public var enabledTranslationChannelsInPriorityOrder: [ResolvedTranslationChannel] {
+        orderedTranslationChannels.filter { $0.isEnabled }
+    }
+
+    public mutating func moveTranslationChannel(id: String, delta: Int) {
+        var keys = orderedTranslationChannels.map { $0.id }
+        guard let idx = keys.firstIndex(of: id) else { return }
+        let target = idx + delta
+        guard keys.indices.contains(target) else { return }
+        keys.swapAt(idx, target)
+        translationChannelOrder = keys
+    }
+
+    public var resolvedLLMChannels: [LLMChannelConfig] {
+        llmChannels ?? []
+    }
+
+    public var activeLLMChannels: [LLMChannelConfig] {
+        resolvedLLMChannels.filter { $0.isReady }
+    }
+}
+
+public final class AppSettingsStore: ObservableObject {
+    public static let shared = AppSettingsStore()
+
+    @Published public var data: AppSettingsData {
+        didSet {
+            if !isLoading {
+                save()
+            }
+        }
+    }
+
+    private var isLoading = false
+    private let fileURL: URL
+
+    public static var appSupportDirectory: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let dir = base.appendingPathComponent("InvokeCat", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    public init(fileURL: URL? = nil) {
+        self.fileURL = fileURL ?? Self.appSupportDirectory.appendingPathComponent("settings.json")
+        self.data = AppSettingsData()
+        load()
+    }
+
+    public func load() {
+        isLoading = true
+        defer { isLoading = false }
+        guard FileManager.default.fileExists(atPath: fileURL.path),
+              let raw = try? Data(contentsOf: fileURL),
+              var decoded = try? JSONDecoder().decode(AppSettingsData.self, from: raw) else {
+            return
+        }
+        var migrated = false
+        if (decoded.settingsSchemaVersion ?? 1) < 2 {
+            if decoded.clipboardHotKey == .legacyDefaultClipboard {
+                decoded.clipboardHotKey = .defaultClipboard
+            }
+            migrated = true
+        }
+        if (decoded.settingsSchemaVersion ?? 1) < 3 {
+            if decoded.selectionHoverToTrigger == nil {
+                decoded.selectionHoverToTrigger = true
+            }
+            migrated = true
+        }
+        if (decoded.settingsSchemaVersion ?? 1) < 4 {
+            decoded.surfaceStyle = .solid
+            migrated = true
+        }
+        if (decoded.settingsSchemaVersion ?? 1) < 5 {
+            // Migrate legacy single LLM channel ONLY if user actually configured a custom key or custom endpoint
+            if decoded.llmChannels == nil {
+                var channels: [LLMChannelConfig] = []
+                let legacyKey = (decoded.llmAPIKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let legacyBase = (decoded.llmBaseURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let legacyModel = (decoded.llmModel ?? "gpt-4o-mini").trimmingCharacters(in: .whitespacesAndNewlines)
+                let isCustomBase = !legacyBase.isEmpty && legacyBase != "https://api.openai.com/v1"
+                if !legacyKey.isEmpty || isCustomBase {
+                    channels.append(LLMChannelConfig(
+                        name: "大模型翻译",
+                        isEnabled: decoded.llmEnabled ?? true,
+                        baseURL: legacyBase.isEmpty ? "https://api.openai.com/v1" : legacyBase,
+                        apiKey: legacyKey,
+                        model: legacyModel.isEmpty ? "gpt-4o-mini" : legacyModel,
+                        systemPrompt: decoded.llmSystemPrompt ?? LLMChannelConfig.defaultPrompt
+                    ))
+                }
+                decoded.llmChannels = channels
+            }
+            decoded.settingsSchemaVersion = 5
+            migrated = true
+        }
+        self.data = decoded
+        if migrated {
+            save()
+        }
+    }
+
+    public func save() {
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let raw = try encoder.encode(data)
+            let dir = fileURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try raw.write(to: fileURL, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+        } catch {
+            NSLog("[InvokeCat] Failed to save settings: \(error)")
+        }
+    }
+
+    public var effectiveTargetLanguageCode: String {
+        let trimmed = data.targetLanguageOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            return trimmed
+        }
+        return LanguageDetector.systemPreferredLanguageCode()
+    }
+}
