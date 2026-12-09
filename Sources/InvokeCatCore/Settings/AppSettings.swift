@@ -430,7 +430,7 @@ public struct AppSettingsData: Codable, Equatable, Sendable {
 
     public mutating func applySyncableSettings(_ payload: SyncableSettingsPayload, updatedAt: Date) {
         payload.apply(to: &self)
-        syncableSettingsUpdatedAt = updatedAt
+        syncableSettingsUpdatedAt = CloudSyncMerger.normalizedTimestamp(updatedAt)
     }
 }
 
@@ -443,7 +443,7 @@ public final class AppSettingsStore: ObservableObject {
                 let syncableChanged = oldValue.extractSyncableSettings() != data.extractSyncableSettings()
                 if syncableChanged && !isApplyingRemoteSync {
                     isLoading = true
-                    data.syncableSettingsUpdatedAt = Date()
+                    data.syncableSettingsUpdatedAt = CloudSyncMerger.normalizedTimestamp(Date())
                     isLoading = false
                 }
                 save()

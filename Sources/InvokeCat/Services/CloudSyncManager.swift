@@ -401,6 +401,12 @@ final class CloudSyncManager: ObservableObject {
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.syncQueue.async { [weak self] in
+                if CloudSyncFolderEngine.hasConflictOrPendingVaultFiles(in: folderURL) {
+                    Task { @MainActor [weak self] in
+                        self?.syncNow(trigger: "云端变更")
+                    }
+                    return
+                }
                 let currentDigest = CloudSyncFolderEngine.currentCanonicalVaultDigest(in: folderURL)
                 let hasConflictsOrChanges: Bool = {
                     if currentDigest == nil {
@@ -512,25 +518,52 @@ final class CloudSyncManager: ObservableObject {
                     self.lastSyncedAt = result.syncedAt
                     self.hasExistingRemoteVault = true
 
-                    if result.localSettingsChanged {
+                    let currentLocalPayload = self.buildLocalPayload()
+                    let finalMergedPayload: CloudSyncPayload
+                    let shouldApplySettings: Bool
+                    let shouldApplySnippets: Bool
+
+                    if currentLocalPayload != localPayload {
+                        // Local state mutated while background sync was in flight: re-merge instead of overwriting!
+                        let remerged = CloudSyncMerger.mergePayloads(
+                            local: currentLocalPayload,
+                            remote: result.mergedPayload,
+                            now: result.syncedAt
+                        )
+                        finalMergedPayload = remerged.mergedPayload
+                        shouldApplySettings = remerged.localSettingsChanged
+                        shouldApplySnippets = remerged.localSnippetsChanged
+                        if remerged.remoteNeedsWrite {
+                            self.pendingFollowUpSync = true
+                        }
+                    } else {
+                        finalMergedPayload = result.mergedPayload
+                        shouldApplySettings = result.localSettingsChanged
+                        shouldApplySnippets = result.localSnippetsChanged
+                    }
+
+                    if shouldApplySettings {
                         AppSettingsStore.shared.applyRemoteSyncableSettings(
-                            result.mergedPayload.settings,
-                            updatedAt: result.mergedPayload.settingsUpdatedAt
+                            finalMergedPayload.settings,
+                            updatedAt: finalMergedPayload.settingsUpdatedAt
                         )
                         self.onRemoteSettingsApplied?()
                     }
 
-                    if result.localSnippetsChanged {
+                    if shouldApplySnippets {
                         SnippetStore.shared.applyRemoteMerge(
-                            items: result.mergedPayload.snippets,
-                            deletedTombstones: result.mergedPayload.deletedSnippetTombstones
+                            items: finalMergedPayload.snippets,
+                            deletedTombstones: finalMergedPayload.deletedSnippetTombstones
                         )
                     }
 
                     var details: [String] = [
-                        "\(result.mergedPayload.snippets.count) 条常用词",
+                        "\(finalMergedPayload.snippets.count) 条常用词",
                         "偏好设置"
                     ]
+                    if result.deduplicatedSnippetCount > 0 {
+                        details.append("已自动合并去重 \(result.deduplicatedSnippetCount) 条重复项")
+                    }
                     if result.mergedConflictFileCount > 0 {
                         details.append("已自动合并 \(result.mergedConflictFileCount) 个冲突副本")
                     }

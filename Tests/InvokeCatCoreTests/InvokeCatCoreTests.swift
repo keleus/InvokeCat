@@ -785,6 +785,235 @@ final class InvokeCatCoreTests: XCTestCase {
         XCTAssertNotNil(store2.deletedTombstones[remove.id])
     }
 
+    func testCloudSyncDeduplicatesSameContentAcrossDevicesAndRetiresAbsorbedID() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("invokecat-sync-dedup-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let passphrase = "dedup-test-passphrase"
+        let t0 = Date(timeIntervalSince1970: 1_750_000_000)
+        let t1 = t0.addingTimeInterval(60)
+        let t2 = t0.addingTimeInterval(120)
+        let t3 = t0.addingTimeInterval(180)
+        let t4 = t0.addingTimeInterval(240)
+
+        let cardIDA = UUID()
+        let cardIDB = UUID()
+        let addrIDA = UUID()
+        let addrIDB = UUID()
+        let onlyAID = UUID()
+        let onlyBID = UUID()
+
+        // Step 1: Device A enables cloud sync first
+        let payloadA = CloudSyncPayload(
+            settings: AppSettingsData().extractSyncableSettings(),
+            settingsUpdatedAt: t0,
+            snippets: [
+                SnippetItem(id: cardIDA, title: "招行储蓄卡", keyword: "cmb", content: "6225880123458842", isSensitive: true, isPinned: true, useCount: 7, updatedAt: t0),
+                SnippetItem(id: addrIDA, title: "公司地址", keyword: "", content: "上海市浦东新区\r\n张江高科 ", isSensitive: false, isPinned: false, useCount: 1, updatedAt: t0),
+                SnippetItem(id: onlyAID, title: "仅在 A", keyword: "a", content: "only-on-a", isSensitive: false, updatedAt: t0)
+            ],
+            deletedSnippetTombstones: [:]
+        )
+
+        let syncA1 = try CloudSyncFolderEngine.synchronize(
+            folderURL: tmpDir,
+            passphrase: passphrase,
+            deviceID: "mac-a",
+            deviceName: "Mac A",
+            localPayload: payloadA,
+            iterations: 20_000,
+            now: t0
+        )
+        XCTAssertTrue(syncA1.wroteRemoteVault)
+        XCTAssertEqual(syncA1.mergedPayload.snippets.count, 3)
+
+        // Step 2: Device B enables cloud sync later with overlapping snippets (different random UUIDs!)
+        let payloadB = CloudSyncPayload(
+            settings: AppSettingsData().extractSyncableSettings(),
+            settingsUpdatedAt: t0,
+            snippets: [
+                // Same bank card with extra surrounding whitespace, newer timestamp, empty keyword
+                SnippetItem(id: cardIDB, title: "", keyword: "", content: "  6225880123458842\n", isSensitive: true, isPinned: false, useCount: 2, updatedAt: t1),
+                // Same address with LF line ending instead of CRLF
+                SnippetItem(id: addrIDB, title: "公司地址", keyword: "addr", content: "上海市浦东新区\n张江高科", isSensitive: false, isPinned: false, useCount: 4, updatedAt: t1),
+                SnippetItem(id: onlyBID, title: "仅在 B", keyword: "b", content: "only-on-b", isSensitive: false, updatedAt: t1)
+            ],
+            deletedSnippetTombstones: [:]
+        )
+
+        let syncB1 = try CloudSyncFolderEngine.synchronize(
+            folderURL: tmpDir,
+            passphrase: passphrase,
+            deviceID: "mac-b",
+            deviceName: "Mac B",
+            localPayload: payloadB,
+            iterations: 20_000,
+            now: t2
+        )
+        XCTAssertEqual(syncB1.deduplicatedSnippetCount, 2)
+        XCTAssertTrue(syncB1.wroteRemoteVault)
+        XCTAssertEqual(syncB1.mergedPayload.snippets.count, 4)
+
+        let mergedByID = Dictionary(uniqueKeysWithValues: syncB1.mergedPayload.snippets.map { ($0.id, $0) })
+        // Card winner is cardIDB (newer t1 > t0), but inherits non-empty title, keyword, pin & max useCount from cardIDA
+        let mergedCard = try XCTUnwrap(mergedByID[cardIDB])
+        XCTAssertEqual(mergedCard.title, "招行储蓄卡")
+        XCTAssertEqual(mergedCard.keyword, "cmb")
+        XCTAssertEqual(mergedCard.isPinned, true)
+        XCTAssertEqual(mergedCard.useCount, 7)
+        XCTAssertNil(mergedByID[cardIDA])
+        XCTAssertEqual(syncB1.mergedPayload.deletedSnippetTombstones[cardIDA], t2)
+
+        // Address winner is addrIDB, addrIDA is tombstoned
+        XCTAssertNotNil(mergedByID[addrIDB])
+        XCTAssertNil(mergedByID[addrIDA])
+        XCTAssertEqual(syncB1.mergedPayload.deletedSnippetTombstones[addrIDA], t2)
+
+        // Step 3: Even if Device B edits the winning card's content before Device A syncs again,
+        // Device A's old cardIDA must be retired by its tombstone and NOT resurrect as a duplicate!
+        var editedPayloadB = syncB1.mergedPayload
+        if let idx = editedPayloadB.snippets.firstIndex(where: { $0.id == cardIDB }) {
+            editedPayloadB.snippets[idx].content = "6225880123459999"
+            editedPayloadB.snippets[idx].updatedAt = t3
+        }
+        _ = try CloudSyncFolderEngine.synchronize(
+            folderURL: tmpDir,
+            passphrase: passphrase,
+            deviceID: "mac-b",
+            deviceName: "Mac B",
+            localPayload: editedPayloadB,
+            iterations: 20_000,
+            now: t3
+        )
+
+        let syncA2 = try CloudSyncFolderEngine.synchronize(
+            folderURL: tmpDir,
+            passphrase: passphrase,
+            deviceID: "mac-a",
+            deviceName: "Mac A",
+            localPayload: payloadA,
+            iterations: 20_000,
+            now: t4
+        )
+        XCTAssertTrue(syncA2.localSnippetsChanged)
+        XCTAssertFalse(syncA2.wroteRemoteVault)
+        XCTAssertEqual(syncA2.mergedPayload.snippets.count, 4)
+        XCTAssertNil(syncA2.mergedPayload.snippets.first(where: { $0.id == cardIDA }))
+        XCTAssertEqual(syncA2.mergedPayload.snippets.first(where: { $0.id == cardIDB })?.content, "6225880123459999")
+
+        // Step 4: Subsequent idle sync writes nothing to disk or cloud
+        let syncA3 = try CloudSyncFolderEngine.synchronize(
+            folderURL: tmpDir,
+            passphrase: passphrase,
+            deviceID: "mac-a",
+            deviceName: "Mac A",
+            localPayload: syncA2.mergedPayload,
+            iterations: 20_000,
+            now: t4
+        )
+        XCTAssertFalse(syncA3.localSettingsChanged)
+        XCTAssertFalse(syncA3.localSnippetsChanged)
+        XCTAssertFalse(syncA3.wroteRemoteVault)
+        XCTAssertEqual(syncA3.deduplicatedSnippetCount, 0)
+    }
+
+    func testCloudSyncSubsecondTimestampStabilityAndDuplicateIDsSafety() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("invokecat-sync-ts-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let passphrase = "timestamp-stability-pass"
+        let subsecondDate = Date(timeIntervalSince1970: 1_750_000_123.789)
+        let id = UUID()
+
+        let snippet = SnippetItem(
+            id: id,
+            title: "Token",
+            keyword: "tk",
+            content: "tok_live_abc",
+            isSensitive: true,
+            useCount: 1,
+            updatedAt: subsecondDate
+        )
+        let payloadWithSubsecond = CloudSyncPayload(
+            settings: AppSettingsData().extractSyncableSettings(),
+            settingsUpdatedAt: subsecondDate,
+            snippets: [snippet],
+            deletedSnippetTombstones: [:]
+        )
+
+        // First upload writes ISO-8601 whole-second timestamps to vault
+        let first = try CloudSyncFolderEngine.synchronize(
+            folderURL: tmpDir,
+            passphrase: passphrase,
+            deviceID: "mac-a",
+            deviceName: "Mac A",
+            localPayload: payloadWithSubsecond,
+            iterations: 20_000,
+            now: subsecondDate
+        )
+        XCTAssertTrue(first.wroteRemoteVault)
+
+        // Second sync with the SAME sub-second local timestamps must NOT trigger spurious remote rewrite
+        let second = try CloudSyncFolderEngine.synchronize(
+            folderURL: tmpDir,
+            passphrase: passphrase,
+            deviceID: "mac-a",
+            deviceName: "Mac A",
+            localPayload: payloadWithSubsecond,
+            iterations: 20_000,
+            now: subsecondDate.addingTimeInterval(5)
+        )
+        XCTAssertFalse(second.wroteRemoteVault)
+        XCTAssertFalse(second.localSettingsChanged)
+        XCTAssertFalse(second.localSnippetsChanged)
+
+        // Duplicate UUIDs within the same array must not crash and should merge cleanly
+        let dupA = SnippetItem(id: id, title: "Old", content: "v1", useCount: 1, updatedAt: Date(timeIntervalSince1970: 1_750_000_000))
+        let dupB = SnippetItem(id: id, title: "New", content: "v2", useCount: 4, updatedAt: Date(timeIntervalSince1970: 1_750_000_010))
+        let merged = CloudSyncMerger.mergeSnippetsDetailed(
+            localItems: [dupA, dupB],
+            localTombstones: [:],
+            remoteItems: [dupA],
+            remoteTombstones: [:],
+            now: Date(timeIntervalSince1970: 1_750_000_020)
+        )
+        XCTAssertEqual(merged.items.count, 1)
+        XCTAssertEqual(merged.items.first?.title, "New")
+        XCTAssertEqual(merged.items.first?.useCount, 4)
+        XCTAssertEqual(merged.deduplicatedCount, 1)
+
+        // Conflict copy detection helper
+        XCTAssertFalse(CloudSyncFolderEngine.hasConflictOrPendingVaultFiles(in: tmpDir))
+        let conflictURL = tmpDir.appendingPathComponent("invokecat-sync 2.vault")
+        try Data("stub".utf8).write(to: conflictURL)
+        XCTAssertTrue(CloudSyncFolderEngine.hasConflictOrPendingVaultFiles(in: tmpDir))
+    }
+
+    func testSnippetStoreLocalAddDeduplicationAndCaseSensitivity() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("invokecat-local-dedup-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let vaultURL = tmpDir.appendingPathComponent("snippets.vault")
+        let saltURL = tmpDir.appendingPathComponent("vault.salt")
+        let store = SnippetStore(vaultURL: vaultURL, saltURL: saltURL, deviceSecretOverride: "device-dedup:user")
+
+        let first = store.add(title: "API Key", keyword: "ak", content: "sk-Secret-123", isSensitive: true, isPinned: false)
+        // Re-adding same normalized content (with whitespace/newline difference) updates existing entry instead of duplicating
+        let second = store.add(title: "OpenAI API Key", keyword: "", content: "  sk-Secret-123\n", isSensitive: true, isPinned: true)
+        XCTAssertEqual(store.items.count, 1)
+        XCTAssertEqual(second.id, first.id)
+        XCTAssertEqual(store.items.first?.title, "OpenAI API Key")
+        XCTAssertEqual(store.items.first?.keyword, "ak") // Preserved existing non-empty keyword
+        XCTAssertEqual(store.items.first?.isPinned, true)
+
+        // Content comparison is case-sensitive so distinct case-sensitive secrets remain separate
+        _ = store.add(title: "Lowercase Key", keyword: "lk", content: "sk-secret-123", isSensitive: true)
+        XCTAssertEqual(store.items.count, 2)
+    }
+
     // MARK: - GitHub Release Updater Tests
 
     func testSemanticVersionParsingAndComparison() {

@@ -1919,7 +1919,7 @@ struct SettingsView: View {
                         icon: "checkmark.circle.fill",
                         color: p.success,
                         title: "端到端加密同步（跨 Mac 自动合并）",
-                        detail: "偏好设置、全局快捷键、外观主题、划词设置、翻译渠道与大模型 / Google API Key、加密常用词与备忘（按条目 ID + 时间戳合并，支持软删除同步）",
+                        detail: "偏好设置、全局快捷键、外观主题、划词设置、翻译渠道与大模型 / Google API Key、加密常用词与备忘（按条目 ID + 内容自动判重合并，支持软删除同步）",
                         p: p
                     )
 

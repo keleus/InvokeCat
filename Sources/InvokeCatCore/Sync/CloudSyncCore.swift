@@ -316,15 +316,77 @@ public struct CloudSyncMergeResult: Equatable, Sendable {
     public let localSettingsChanged: Bool
     public let localSnippetsChanged: Bool
     public let remoteNeedsWrite: Bool
+    public let deduplicatedSnippetCount: Int
 }
 
 public enum CloudSyncMerger {
     /// Retention window for soft-delete tombstones (180 days).
     public static let tombstoneRetentionSeconds: TimeInterval = 180 * 24 * 3600
 
+    /// Truncates sub-second fractional precision to whole seconds to match ISO-8601 wire serialization,
+    /// preventing spurious remote rewrites and same-second tombstone resurrection.
+    public static func normalizedTimestamp(_ date: Date) -> Date {
+        if date == .distantPast || date == .distantFuture {
+            return date
+        }
+        return Date(timeIntervalSince1970: floor(date.timeIntervalSince1970))
+    }
+
     public static func pruneTombstones(_ tombstones: [UUID: Date], now: Date = Date()) -> [UUID: Date] {
-        let cutoff = now.addingTimeInterval(-tombstoneRetentionSeconds)
-        return tombstones.filter { $0.value >= cutoff }
+        let cutoff = normalizedTimestamp(now).addingTimeInterval(-tombstoneRetentionSeconds)
+        var pruned: [UUID: Date] = [:]
+        for (id, date) in tombstones {
+            let normalized = normalizedTimestamp(date)
+            if normalized >= cutoff {
+                if let existing = pruned[id] {
+                    pruned[id] = max(existing, normalized)
+                } else {
+                    pruned[id] = normalized
+                }
+            }
+        }
+        return pruned
+    }
+
+    public static func normalizeSnippets(_ items: [SnippetItem]) -> [SnippetItem] {
+        items.map { normalizedSnippet($0) }
+    }
+
+    /// Deduplicates a single snippet list by both `id` and normalized `content`,
+    /// recording tombstones for absorbed duplicate IDs so other devices converge cleanly.
+    public static func deduplicateSnippets(
+        _ items: [SnippetItem],
+        tombstones: [UUID: Date],
+        now: Date = Date()
+    ) -> (items: [SnippetItem], tombstones: [UUID: Date], removedDuplicateCount: Int) {
+        let normalizedNow = normalizedTimestamp(now)
+        var byID: [UUID: SnippetItem] = [:]
+        var removedCount = 0
+
+        for item in items {
+            let normalized = normalizedSnippet(item)
+            if let existing = byID[normalized.id] {
+                byID[normalized.id] = mergeSameID(existing, normalized)
+                removedCount += 1
+            } else {
+                byID[normalized.id] = normalized
+            }
+        }
+
+        var workingTombstones = pruneTombstones(tombstones, now: normalizedNow)
+        let dedupResult = deduplicateByContent(
+            Array(byID.values),
+            tombstones: workingTombstones,
+            now: normalizedNow
+        )
+        workingTombstones = dedupResult.tombstones
+        removedCount += dedupResult.removedDuplicateCount
+
+        return (
+            items: canonicalSort(dedupResult.items),
+            tombstones: pruneTombstones(workingTombstones, now: normalizedNow),
+            removedDuplicateCount: removedCount
+        )
     }
 
     public static func mergeSnippets(
@@ -334,23 +396,65 @@ public enum CloudSyncMerger {
         remoteTombstones: [UUID: Date],
         now: Date = Date()
     ) -> (items: [SnippetItem], tombstones: [UUID: Date]) {
-        let localMap = Dictionary(uniqueKeysWithValues: localItems.map { ($0.id, $0) })
-        let remoteMap = Dictionary(uniqueKeysWithValues: remoteItems.map { ($0.id, $0) })
+        let detailed = mergeSnippetsDetailed(
+            localItems: localItems,
+            localTombstones: localTombstones,
+            remoteItems: remoteItems,
+            remoteTombstones: remoteTombstones,
+            now: now
+        )
+        return (detailed.items, detailed.tombstones)
+    }
+
+    public static func mergeSnippetsDetailed(
+        localItems: [SnippetItem],
+        localTombstones: [UUID: Date],
+        remoteItems: [SnippetItem],
+        remoteTombstones: [UUID: Date],
+        now: Date = Date()
+    ) -> (items: [SnippetItem], tombstones: [UUID: Date], deduplicatedCount: Int) {
+        let normalizedNow = normalizedTimestamp(now)
+
+        var localMap: [UUID: SnippetItem] = [:]
+        var duplicateCount = 0
+        for item in localItems {
+            let normalized = normalizedSnippet(item)
+            if let existing = localMap[normalized.id] {
+                localMap[normalized.id] = mergeSameID(existing, normalized)
+                duplicateCount += 1
+            } else {
+                localMap[normalized.id] = normalized
+            }
+        }
+
+        var remoteMap: [UUID: SnippetItem] = [:]
+        for item in remoteItems {
+            let normalized = normalizedSnippet(item)
+            if let existing = remoteMap[normalized.id] {
+                remoteMap[normalized.id] = mergeSameID(existing, normalized)
+                duplicateCount += 1
+            } else {
+                remoteMap[normalized.id] = normalized
+            }
+        }
+
+        let normLocalTombstones = localTombstones.mapValues { normalizedTimestamp($0) }
+        let normRemoteTombstones = remoteTombstones.mapValues { normalizedTimestamp($0) }
 
         var allIDs = Set<UUID>()
         allIDs.formUnion(localMap.keys)
         allIDs.formUnion(remoteMap.keys)
-        allIDs.formUnion(localTombstones.keys)
-        allIDs.formUnion(remoteTombstones.keys)
+        allIDs.formUnion(normLocalTombstones.keys)
+        allIDs.formUnion(normRemoteTombstones.keys)
 
-        var mergedItems: [SnippetItem] = []
+        var liveItems: [SnippetItem] = []
         var mergedTombstones: [UUID: Date] = [:]
 
         for id in allIDs {
             let localItem = localMap[id]
             let remoteItem = remoteMap[id]
-            let localDel = localTombstones[id]
-            let remoteDel = remoteTombstones[id]
+            let localDel = normLocalTombstones[id]
+            let remoteDel = normRemoteTombstones[id]
 
             let latestDeletion: Date?
             switch (localDel, remoteDel) {
@@ -363,17 +467,7 @@ public enum CloudSyncMerger {
             let winningItem: SnippetItem?
             switch (localItem, remoteItem) {
             case let (l?, r?):
-                var chosen: SnippetItem
-                if l.updatedAt > r.updatedAt {
-                    chosen = l
-                } else if r.updatedAt > l.updatedAt {
-                    chosen = r
-                } else {
-                    // Deterministic tie-breaker when timestamps are identical
-                    chosen = (l.title, l.keyword, l.content) >= (r.title, r.keyword, r.content) ? l : r
-                }
-                chosen.useCount = max(l.useCount, r.useCount)
-                winningItem = chosen
+                winningItem = mergeSameID(l, r)
             case let (l?, nil):
                 winningItem = l
             case let (nil, r?):
@@ -385,23 +479,30 @@ public enum CloudSyncMerger {
             if let deletion = latestDeletion {
                 if let item = winningItem, item.updatedAt > deletion {
                     // Item was updated/re-created strictly after the deletion tombstone
-                    mergedItems.append(item)
+                    liveItems.append(item)
                 } else {
                     mergedTombstones[id] = deletion
                 }
             } else if let item = winningItem {
-                mergedItems.append(item)
+                liveItems.append(item)
             }
         }
 
-        mergedItems.sort { lhs, rhs in
-            if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
-            if lhs.useCount != rhs.useCount { return lhs.useCount > rhs.useCount }
-            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
-            return lhs.id.uuidString < rhs.id.uuidString
-        }
+        // Stage 2: Cross-device content deduplication for items with distinct UUIDs
+        // (e.g. when two Macs independently added the same snippet before enabling Cloud Sync).
+        let dedupResult = deduplicateByContent(
+            liveItems,
+            tombstones: mergedTombstones,
+            now: normalizedNow
+        )
+        duplicateCount += dedupResult.removedDuplicateCount
 
-        return (mergedItems, pruneTombstones(mergedTombstones, now: now))
+        let sortedItems = canonicalSort(dedupResult.items)
+        return (
+            items: sortedItems,
+            tombstones: pruneTombstones(dedupResult.tombstones, now: normalizedNow),
+            deduplicatedCount: duplicateCount
+        )
     }
 
     public static func mergePayloads(
@@ -409,25 +510,29 @@ public enum CloudSyncMerger {
         remote: CloudSyncPayload,
         now: Date = Date()
     ) -> CloudSyncMergeResult {
-        let mergedSnippetsResult = mergeSnippets(
+        let normalizedNow = normalizedTimestamp(now)
+        let mergedSnippetsResult = mergeSnippetsDetailed(
             localItems: local.snippets,
             localTombstones: local.deletedSnippetTombstones,
             remoteItems: remote.snippets,
             remoteTombstones: remote.deletedSnippetTombstones,
-            now: now
+            now: normalizedNow
         )
+
+        let localSettingsDate = normalizedTimestamp(local.settingsUpdatedAt)
+        let remoteSettingsDate = normalizedTimestamp(remote.settingsUpdatedAt)
 
         let chosenSettings: SyncableSettingsPayload
         let chosenSettingsDate: Date
         let localSettingsChanged: Bool
 
-        if remote.settingsUpdatedAt > local.settingsUpdatedAt {
+        if remoteSettingsDate > localSettingsDate {
             chosenSettings = remote.settings
-            chosenSettingsDate = remote.settingsUpdatedAt
-            localSettingsChanged = (remote.settings != local.settings) || (remote.settingsUpdatedAt != local.settingsUpdatedAt)
+            chosenSettingsDate = remoteSettingsDate
+            localSettingsChanged = (remote.settings != local.settings) || (remoteSettingsDate != localSettingsDate)
         } else {
             chosenSettings = local.settings
-            chosenSettingsDate = local.settingsUpdatedAt
+            chosenSettingsDate = localSettingsDate
             localSettingsChanged = false
         }
 
@@ -439,22 +544,154 @@ public enum CloudSyncMerger {
             deletedSnippetTombstones: mergedSnippetsResult.tombstones
         )
 
+        let normalizedLocalSnippets = normalizeSnippets(local.snippets)
+        let normalizedRemoteSnippets = normalizeSnippets(remote.snippets)
+
         let localSnippetsChanged =
-            (merged.snippets != local.snippets) ||
-            (merged.deletedSnippetTombstones != pruneTombstones(local.deletedSnippetTombstones, now: now))
+            (merged.snippets != normalizedLocalSnippets) ||
+            (merged.deletedSnippetTombstones != pruneTombstones(local.deletedSnippetTombstones, now: normalizedNow))
 
         let remoteNeedsWrite =
             (merged.settings != remote.settings) ||
-            (merged.settingsUpdatedAt != remote.settingsUpdatedAt) ||
-            (merged.snippets != remote.snippets) ||
-            (merged.deletedSnippetTombstones != pruneTombstones(remote.deletedSnippetTombstones, now: now))
+            (merged.settingsUpdatedAt != remoteSettingsDate) ||
+            (merged.snippets != normalizedRemoteSnippets) ||
+            (merged.deletedSnippetTombstones != pruneTombstones(remote.deletedSnippetTombstones, now: normalizedNow))
 
         return CloudSyncMergeResult(
             mergedPayload: merged,
             localSettingsChanged: localSettingsChanged,
             localSnippetsChanged: localSnippetsChanged,
-            remoteNeedsWrite: remoteNeedsWrite
+            remoteNeedsWrite: remoteNeedsWrite,
+            deduplicatedSnippetCount: mergedSnippetsResult.deduplicatedCount
         )
+    }
+
+    // MARK: - Private Merge & Deduplication Helpers
+
+    private static func normalizedSnippet(_ item: SnippetItem) -> SnippetItem {
+        var copy = item
+        copy.updatedAt = normalizedTimestamp(item.updatedAt)
+        return copy
+    }
+
+    private static func mergeSameID(_ lhs: SnippetItem, _ rhs: SnippetItem) -> SnippetItem {
+        let l = normalizedSnippet(lhs)
+        let r = normalizedSnippet(rhs)
+        var chosen: SnippetItem
+        if l.updatedAt > r.updatedAt {
+            chosen = l
+        } else if r.updatedAt > l.updatedAt {
+            chosen = r
+        } else {
+            // Deterministic tie-breaker when timestamps are identical
+            chosen = (l.title, l.keyword, l.content, l.isPinned ? 1 : 0, l.isSensitive ? 1 : 0)
+                >= (r.title, r.keyword, r.content, r.isPinned ? 1 : 0, r.isSensitive ? 1 : 0) ? l : r
+        }
+        chosen.useCount = max(l.useCount, r.useCount)
+        return chosen
+    }
+
+    private static func isPreferredDuplicateCandidate(_ lhs: SnippetItem, over rhs: SnippetItem) -> Bool {
+        if lhs.updatedAt != rhs.updatedAt {
+            return lhs.updatedAt > rhs.updatedAt
+        }
+        let lhsHasTitle = !lhs.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let rhsHasTitle = !rhs.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if lhsHasTitle != rhsHasTitle {
+            return lhsHasTitle
+        }
+        let lhsHasKeyword = !lhs.keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let rhsHasKeyword = !rhs.keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if lhsHasKeyword != rhsHasKeyword {
+            return lhsHasKeyword
+        }
+        if lhs.useCount != rhs.useCount {
+            return lhs.useCount > rhs.useCount
+        }
+        if lhs.isPinned != rhs.isPinned {
+            return lhs.isPinned
+        }
+        if (lhs.title, lhs.keyword, lhs.content) != (rhs.title, rhs.keyword, rhs.content) {
+            return (lhs.title, lhs.keyword, lhs.content) > (rhs.title, rhs.keyword, rhs.content)
+        }
+        return lhs.id.uuidString < rhs.id.uuidString
+    }
+
+    private static func deduplicateByContent(
+        _ items: [SnippetItem],
+        tombstones: [UUID: Date],
+        now: Date
+    ) -> (items: [SnippetItem], tombstones: [UUID: Date], removedDuplicateCount: Int) {
+        var groupedByContent: [String: [SnippetItem]] = [:]
+        var emptyContentItems: [SnippetItem] = []
+
+        for item in items {
+            let key = item.normalizedContent
+            if key.isEmpty {
+                emptyContentItems.append(item)
+            } else {
+                groupedByContent[key, default: []].append(item)
+            }
+        }
+
+        var resultItems: [SnippetItem] = emptyContentItems
+        var updatedTombstones = tombstones
+        var removedCount = 0
+
+        for group in groupedByContent.values {
+            guard group.count > 1 else {
+                if let sole = group.first {
+                    resultItems.append(sole)
+                }
+                continue
+            }
+
+            let ordered = group.sorted { isPreferredDuplicateCandidate($0, over: $1) }
+            var winner = ordered[0]
+
+            for loser in ordered.dropFirst() {
+                winner.useCount = max(winner.useCount, loser.useCount)
+                winner.isPinned = winner.isPinned || loser.isPinned
+                if winner.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let loserTitle = loser.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !loserTitle.isEmpty {
+                        winner.title = loserTitle
+                    }
+                }
+                if winner.keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let loserKeyword = loser.keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !loserKeyword.isEmpty {
+                        winner.keyword = loserKeyword
+                    }
+                }
+                if winner.updatedAt == loser.updatedAt {
+                    winner.isSensitive = winner.isSensitive || loser.isSensitive
+                }
+
+                // Record a tombstone for the absorbed duplicate UUID so other devices
+                // (including older versions or devices syncing after edits) retire it cleanly.
+                let tombstoneDate = normalizedTimestamp(max(now, max(loser.updatedAt, winner.updatedAt)))
+                if let existing = updatedTombstones[loser.id] {
+                    updatedTombstones[loser.id] = max(existing, tombstoneDate)
+                } else {
+                    updatedTombstones[loser.id] = tombstoneDate
+                }
+                removedCount += 1
+            }
+
+            resultItems.append(winner)
+        }
+
+        return (resultItems, updatedTombstones, removedCount)
+    }
+
+    private static func canonicalSort(_ items: [SnippetItem]) -> [SnippetItem] {
+        items.sorted { lhs, rhs in
+            if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
+            if lhs.useCount != rhs.useCount { return lhs.useCount > rhs.useCount }
+            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }
     }
 }
 
@@ -466,6 +703,7 @@ public struct CloudSyncFolderResult: Equatable, Sendable {
     public let localSnippetsChanged: Bool
     public let wroteRemoteVault: Bool
     public let mergedConflictFileCount: Int
+    public let deduplicatedSnippetCount: Int
     public let vaultDigest: String
     public let syncedAt: Date
 }
@@ -581,13 +819,16 @@ public enum CloudSyncFolderEngine {
         var workingPayload = localPayload
         var localSettingsChanged = false
         var localSnippetsChanged = false
+        var deduplicatedSnippetCount = 0
         var remoteNeedsWrite = forceRewriteRemote || remotePayloads.isEmpty
 
         if let firstRemote = remotePayloads.first {
             // Merge all remote payloads together first if conflict copies exist
             var combinedRemote = firstRemote.payload
             for extra in remotePayloads.dropFirst() {
-                combinedRemote = CloudSyncMerger.mergePayloads(local: combinedRemote, remote: extra.payload, now: now).mergedPayload
+                let extraMerge = CloudSyncMerger.mergePayloads(local: combinedRemote, remote: extra.payload, now: now)
+                combinedRemote = extraMerge.mergedPayload
+                deduplicatedSnippetCount += extraMerge.deduplicatedSnippetCount
                 remoteNeedsWrite = true
             }
 
@@ -595,15 +836,23 @@ public enum CloudSyncFolderEngine {
             workingPayload = mergeResult.mergedPayload
             localSettingsChanged = mergeResult.localSettingsChanged
             localSnippetsChanged = mergeResult.localSnippetsChanged
+            deduplicatedSnippetCount += mergeResult.deduplicatedSnippetCount
             if mergeResult.remoteNeedsWrite {
                 remoteNeedsWrite = true
             }
         } else {
-            // First-time upload: prune any stale local tombstones before writing
-            workingPayload.deletedSnippetTombstones = CloudSyncMerger.pruneTombstones(
-                localPayload.deletedSnippetTombstones,
+            // First-time upload: deduplicate local snippets & prune any stale local tombstones before writing
+            let cleaned = CloudSyncMerger.deduplicateSnippets(
+                localPayload.snippets,
+                tombstones: localPayload.deletedSnippetTombstones,
                 now: now
             )
+            workingPayload.settingsUpdatedAt = CloudSyncMerger.normalizedTimestamp(localPayload.settingsUpdatedAt)
+            workingPayload.snippets = cleaned.items
+            workingPayload.deletedSnippetTombstones = cleaned.tombstones
+            deduplicatedSnippetCount = cleaned.removedDuplicateCount
+            localSnippetsChanged = (cleaned.removedDuplicateCount > 0) ||
+                (cleaned.items != CloudSyncMerger.normalizeSnippets(localPayload.snippets))
             remoteNeedsWrite = true
         }
 
@@ -647,6 +896,7 @@ public enum CloudSyncFolderEngine {
             localSnippetsChanged: localSnippetsChanged,
             wroteRemoteVault: remoteNeedsWrite,
             mergedConflictFileCount: conflictFiles.count,
+            deduplicatedSnippetCount: deduplicatedSnippetCount,
             vaultDigest: finalDigest,
             syncedAt: now
         )
@@ -691,6 +941,36 @@ public enum CloudSyncFolderEngine {
         let url = canonicalVaultURL(in: folderURL)
         guard let data = try? coordinatedRead(at: url) else { return nil }
         return sha256Hex(data)
+    }
+
+    /// Returns true if any conflict copy (e.g. `invokecat-sync 2.vault`) or undownloaded iCloud placeholder exists in `folderURL`.
+    public static func hasConflictOrPendingVaultFiles(in folderURL: URL) -> Bool {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: folderURL,
+            includingPropertiesForKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey],
+            options: []
+        ) else {
+            return false
+        }
+        let canonical = canonicalVaultURL(in: folderURL).standardizedFileURL
+        for url in entries {
+            let name = url.lastPathComponent
+            if name.hasPrefix(".\(vaultBaseName)"), name.hasSuffix(".\(vaultExtension).icloud") {
+                return true
+            }
+            if isMatchingVaultFilename(name) {
+                if url.standardizedFileURL != canonical {
+                    return true
+                }
+                if let values = try? url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]),
+                   values.isUbiquitousItem == true,
+                   values.ubiquitousItemDownloadingStatus == .notDownloaded {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     // MARK: - Helpers

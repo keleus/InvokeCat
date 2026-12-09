@@ -42,6 +42,20 @@ public struct SnippetItem: Identifiable, Codable, Equatable, Hashable, Sendable 
         return singleLine.isEmpty ? "未命名常用词" : String(singleLine.prefix(40))
     }
 
+    /// Canonical content used for cross-device and local deduplication.
+    /// Normalizes line endings (`\r\n`/`\r` -> `\n`) and trims surrounding whitespace/newlines,
+    /// while preserving case sensitivity (important for API keys, tokens, and passwords).
+    public var normalizedContent: String {
+        Self.normalizedContentForDeduplication(content)
+    }
+
+    public static func normalizedContentForDeduplication(_ raw: String) -> String {
+        raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     public var singleLineContent: String {
         content
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -193,14 +207,40 @@ public final class SnippetStore: ObservableObject {
         isSensitive: Bool = true,
         isPinned: Bool = false
     ) -> SnippetItem {
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedKeyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedContent = SnippetItem.normalizedContentForDeduplication(content)
+        let now = CloudSyncMerger.normalizedTimestamp(Date())
+
+        if !normalizedContent.isEmpty,
+           let idx = items.firstIndex(where: { $0.normalizedContent == normalizedContent }) {
+            var existing = items[idx]
+            if !trimmedTitle.isEmpty {
+                existing.title = trimmedTitle
+            }
+            if !trimmedKeyword.isEmpty {
+                existing.keyword = trimmedKeyword
+            }
+            existing.content = content
+            existing.isSensitive = isSensitive
+            existing.isPinned = existing.isPinned || isPinned
+            existing.updatedAt = max(now, CloudSyncMerger.normalizedTimestamp(existing.updatedAt))
+            deletedTombstones.removeValue(forKey: existing.id)
+            items[idx] = existing
+            items = sortedItems()
+            save()
+            onLocalSnippetsChanged?()
+            return existing
+        }
+
         let item = SnippetItem(
-            title: title.trimmingCharacters(in: .whitespacesAndNewlines),
-            keyword: keyword.trimmingCharacters(in: .whitespacesAndNewlines),
+            title: trimmedTitle,
+            keyword: trimmedKeyword,
             content: content,
             isSensitive: isSensitive,
             isPinned: isPinned,
             useCount: 0,
-            updatedAt: Date()
+            updatedAt: now
         )
         deletedTombstones.removeValue(forKey: item.id)
         items.insert(item, at: 0)
@@ -215,7 +255,7 @@ public final class SnippetStore: ObservableObject {
         var copy = updated
         copy.title = copy.title.trimmingCharacters(in: .whitespacesAndNewlines)
         copy.keyword = copy.keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        copy.updatedAt = Date()
+        copy.updatedAt = max(CloudSyncMerger.normalizedTimestamp(Date()), CloudSyncMerger.normalizedTimestamp(items[idx].updatedAt))
         deletedTombstones.removeValue(forKey: copy.id)
         items[idx] = copy
         items = sortedItems()
@@ -226,7 +266,7 @@ public final class SnippetStore: ObservableObject {
     public func togglePin(_ item: SnippetItem) {
         guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
         items[idx].isPinned.toggle()
-        items[idx].updatedAt = Date()
+        items[idx].updatedAt = max(CloudSyncMerger.normalizedTimestamp(Date()), CloudSyncMerger.normalizedTimestamp(items[idx].updatedAt))
         items = sortedItems()
         save()
         onLocalSnippetsChanged?()
@@ -235,7 +275,7 @@ public final class SnippetStore: ObservableObject {
     public func toggleSensitive(_ item: SnippetItem) {
         guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
         items[idx].isSensitive.toggle()
-        items[idx].updatedAt = Date()
+        items[idx].updatedAt = max(CloudSyncMerger.normalizedTimestamp(Date()), CloudSyncMerger.normalizedTimestamp(items[idx].updatedAt))
         save()
         onLocalSnippetsChanged?()
     }
@@ -243,15 +283,17 @@ public final class SnippetStore: ObservableObject {
     public func recordUsage(_ item: SnippetItem) {
         guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
         items[idx].useCount += 1
-        items[idx].updatedAt = Date()
+        items[idx].updatedAt = max(CloudSyncMerger.normalizedTimestamp(Date()), CloudSyncMerger.normalizedTimestamp(items[idx].updatedAt))
         items = sortedItems()
         save()
         onLocalSnippetsChanged?()
     }
 
     public func delete(_ item: SnippetItem) {
+        let existingUpdatedAt = items.first(where: { $0.id == item.id })?.updatedAt ?? item.updatedAt
         items.removeAll { $0.id == item.id }
-        deletedTombstones[item.id] = Date()
+        let deletionDate = CloudSyncMerger.normalizedTimestamp(max(Date(), existingUpdatedAt))
+        deletedTombstones[item.id] = deletionDate
         deletedTombstones = CloudSyncMerger.pruneTombstones(deletedTombstones)
         save()
         onLocalSnippetsChanged?()
@@ -259,20 +301,21 @@ public final class SnippetStore: ObservableObject {
 
     /// Applies remotely merged snippets and tombstones without triggering a redundant sync push.
     public func applyRemoteMerge(items mergedItems: [SnippetItem], deletedTombstones mergedTombstones: [UUID: Date]) {
-        self.items = mergedItems.sorted { lhs, rhs in
-            if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
-            if lhs.useCount != rhs.useCount { return lhs.useCount > rhs.useCount }
-            return lhs.updatedAt > rhs.updatedAt
-        }
+        self.items = Self.canonicalSorted(mergedItems)
         self.deletedTombstones = CloudSyncMerger.pruneTombstones(mergedTombstones)
         save()
     }
 
     private func sortedItems() -> [SnippetItem] {
-        items.sorted { lhs, rhs in
+        Self.canonicalSorted(items)
+    }
+
+    private static func canonicalSorted(_ list: [SnippetItem]) -> [SnippetItem] {
+        list.sorted { lhs, rhs in
             if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
             if lhs.useCount != rhs.useCount { return lhs.useCount > rhs.useCount }
-            return lhs.updatedAt > rhs.updatedAt
+            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt }
+            return lhs.id.uuidString < rhs.id.uuidString
         }
     }
 
@@ -304,19 +347,22 @@ public final class SnippetStore: ObservableObject {
         }
         let decoder = JSONDecoder()
         if let doc = try? decoder.decode(SnippetVaultDocument.self, from: plaintext) {
-            items = doc.items.sorted { lhs, rhs in
-                if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
-                if lhs.useCount != rhs.useCount { return lhs.useCount > rhs.useCount }
-                return lhs.updatedAt > rhs.updatedAt
+            let deduped = CloudSyncMerger.deduplicateSnippets(
+                doc.items,
+                tombstones: doc.deletedTombstones
+            )
+            items = Self.canonicalSorted(deduped.items)
+            deletedTombstones = deduped.tombstones
+            if deduped.removedDuplicateCount > 0 {
+                save()
             }
-            deletedTombstones = CloudSyncMerger.pruneTombstones(doc.deletedTombstones)
         } else if let legacyItems = try? decoder.decode([SnippetItem].self, from: plaintext) {
-            items = legacyItems.sorted { lhs, rhs in
-                if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
-                if lhs.useCount != rhs.useCount { return lhs.useCount > rhs.useCount }
-                return lhs.updatedAt > rhs.updatedAt
+            let deduped = CloudSyncMerger.deduplicateSnippets(legacyItems, tombstones: [:])
+            items = Self.canonicalSorted(deduped.items)
+            deletedTombstones = deduped.tombstones
+            if deduped.removedDuplicateCount > 0 {
+                save()
             }
-            deletedTombstones = [:]
         } else {
             NSLog("[InvokeCat] Failed to decode snippets vault")
         }
