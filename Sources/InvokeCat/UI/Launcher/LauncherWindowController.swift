@@ -196,6 +196,14 @@ final class LauncherWindowController {
             viewModel.switchMode(.chineseNumeral)
             focusSearchField()
 
+        case .enterCleanMode:
+            LauncherUsageStore.shared.recordUsage(for: item.id)
+            let prev = previousApp
+            hide(restoreFocus: false)
+            DispatchQueue.main.async {
+                CleanModeController.shared.enter(previousApp: prev)
+            }
+
         case .openSettings(let tab, _, _):
             LauncherUsageStore.shared.recordUsage(for: item.id)
             hide(restoreFocus: false)

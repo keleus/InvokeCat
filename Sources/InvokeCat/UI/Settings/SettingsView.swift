@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 
 enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case general
+    case inputSource
     case snippets
     case selection
     case translation
@@ -16,6 +17,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     var title: String {
         switch self {
         case .general: return "通用"
+        case .inputSource: return "输入法"
         case .snippets: return "常用词"
         case .selection: return "划词"
         case .translation: return "翻译渠道"
@@ -26,6 +28,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     var subtitle: String {
         switch self {
         case .general: return "全局快捷键、默认语言与辅助功能权限"
+        case .inputSource: return "按应用自动切换输入法，并支持全屏清洁模式锁键盘"
         case .snippets: return "本地 AES-256-GCM 加密存储银行卡、API Key 与备忘，主启动器可直接搜索"
         case .selection: return "触发方式（悬停 / 点击 / 鼠标长按 / 快捷键）与按应用禁用"
         case .translation: return "管理内置词典、Bilibili、Google 与自定义多大模型渠道"
@@ -36,6 +39,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     var iconName: String {
         switch self {
         case .general: return "gearshape"
+        case .inputSource: return "keyboard"
         case .snippets: return "lock.shield"
         case .selection: return "cursorarrow.click.2"
         case .translation: return "character.book.closed"
@@ -46,6 +50,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     var activeIconName: String {
         switch self {
         case .general: return "gearshape.fill"
+        case .inputSource: return "keyboard.fill"
         case .snippets: return "lock.shield.fill"
         case .selection: return "cursorarrow.click.2"
         case .translation: return "character.book.closed.fill"
@@ -57,6 +62,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
 struct SettingsView: View {
     @ObservedObject var store = AppSettingsStore.shared
     @ObservedObject var appSearch = AppSearchService.shared
+    @ObservedObject var inputSourceManager = InputSourceManager.shared
     @ObservedObject var snippetStore = SnippetStore.shared
     @Binding var selectedTab: SettingsTab
     let onHotKeysChanged: () -> Void
@@ -65,6 +71,8 @@ struct SettingsView: View {
     @State private var launchAtLogin = AccessibilityHelper.isLaunchAtLoginEnabled
     @State private var isAXTrusted = AccessibilityHelper.isTrusted
     @State private var newExcludedBundleID = ""
+    @State private var selectedAppToAddRule = ""
+    @State private var selectedSourceToAddRule = ""
     @State private var expandedChannelID: UUID?
     @State private var testingChannelID: UUID?
     @State private var channelTestResults: [UUID: String] = [:]
@@ -146,6 +154,7 @@ struct SettingsView: View {
         }
         .onAppear {
             isAXTrusted = AccessibilityHelper.isTrusted
+            inputSourceManager.refreshAvailableSources()
         }
     }
 
@@ -250,6 +259,8 @@ struct SettingsView: View {
                     switch selectedTab {
                     case .general:
                         generalContent(p)
+                    case .inputSource:
+                        inputSourceContent(p)
                     case .snippets:
                         snippetsContent(p)
                     case .selection:
@@ -367,6 +378,218 @@ struct SettingsView: View {
                         }
                         .buttonStyle(MD3FilledButtonStyle())
                     }
+                }
+            }
+        }
+    }
+
+    // MARK: - Input Source & Clean Mode Content
+
+    private var inputSourceEnabledBinding: Binding<Bool> {
+        Binding(
+            get: { store.data.resolvedInputSourceSwitchingEnabled },
+            set: { store.data.inputSourceSwitchingEnabled = $0 }
+        )
+    }
+
+    private var defaultInputSourceBinding: Binding<String> {
+        Binding(
+            get: { store.data.defaultInputSourceID ?? "" },
+            set: { newValue in
+                inputSourceManager.setDefaultSource(newValue.isEmpty ? nil : newValue)
+            }
+        )
+    }
+
+    private func inputSourceContent(_ p: MD3Palette) -> some View {
+        let sources = inputSourceManager.availableSources
+        let defaultOptions = [MD3DropdownOption("", title: "不切换（保持当前输入法）")]
+            + sources.map { MD3DropdownOption($0.id, title: $0.name) }
+        let sortedRules = store.data.resolvedInputSourceRules.sorted {
+            InputSourceManager.appName(for: $0.key)
+                .localizedStandardCompare(InputSourceManager.appName(for: $1.key)) == .orderedAscending
+        }
+
+        var seenBundleIDs = Set<String>()
+        let installedAppOptions: [MD3DropdownOption<String>] = [MD3DropdownOption("", title: "选择应用…")] + appSearch.apps
+            .compactMap { entry -> MD3DropdownOption<String>? in
+                let bundleID = entry.bundleID
+                guard !bundleID.isEmpty,
+                      bundleID != Bundle.main.bundleIdentifier,
+                      store.data.resolvedInputSourceRules[bundleID] == nil,
+                      seenBundleIDs.insert(bundleID).inserted else {
+                    return nil
+                }
+                return MD3DropdownOption(bundleID, title: entry.displayName)
+            }
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+
+        let addSourceOptions = [MD3DropdownOption("", title: "选择输入法…")]
+            + sources.map { MD3DropdownOption($0.id, title: $0.name) }
+
+        return VStack(alignment: .leading, spacing: 14) {
+            MD3SettingsCard(title: "按应用自动切换输入法", p: p) {
+                MD3SettingsRow(
+                    title: "启用自动切换",
+                    subtitle: "切换前台应用时静默切换至指定输入法，不显示浮窗提示",
+                    p: p
+                ) {
+                    Toggle("", isOn: inputSourceEnabledBinding)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .tint(p.primary)
+                }
+
+                MD3Divider()
+
+                MD3SettingsRow(
+                    title: "其他应用默认使用",
+                    subtitle: "未单独配置规则的应用将统一切换到此输入法",
+                    p: p
+                ) {
+                    MD3Dropdown(
+                        selection: defaultInputSourceBinding,
+                        options: defaultOptions,
+                        width: 220
+                    )
+                }
+            }
+
+            MD3SettingsCard(title: "已设置的应用规则（\(sortedRules.count) 个）", p: p) {
+                HStack(spacing: 8) {
+                    MD3Dropdown(
+                        selection: $selectedAppToAddRule,
+                        options: installedAppOptions,
+                        width: 185
+                    )
+
+                    MD3Dropdown(
+                        selection: $selectedSourceToAddRule,
+                        options: addSourceOptions,
+                        width: 175
+                    )
+
+                    Button("添加") {
+                        guard !selectedAppToAddRule.isEmpty, !selectedSourceToAddRule.isEmpty else { return }
+                        inputSourceManager.setRule(
+                            bundleID: selectedAppToAddRule,
+                            sourceID: selectedSourceToAddRule,
+                            applyIfCurrent: true
+                        )
+                        selectedAppToAddRule = ""
+                    }
+                    .buttonStyle(MD3FilledButtonStyle())
+                    .disabled(selectedAppToAddRule.isEmpty || selectedSourceToAddRule.isEmpty)
+
+                    Spacer()
+
+                    Button {
+                        inputSourceManager.refreshAvailableSources()
+                        appSearch.refresh()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .buttonStyle(MD3OutlinedButtonStyle())
+                    .help("刷新系统输入法与应用列表")
+                }
+
+                if sortedRules.isEmpty {
+                    MD3Divider()
+                    Text("暂无单独规则。也可以在顶部菜单栏点击 InvokeCat 图标，直接为当前前台应用一键指定输入法。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.onSurfaceMuted)
+                        .padding(.vertical, 4)
+                } else {
+                    MD3Divider()
+                    VStack(spacing: 0) {
+                        ForEach(Array(sortedRules.enumerated()), id: \.element.key) { idx, entry in
+                            let bundleID = entry.key
+                            let sourceID = entry.value
+                            HStack(spacing: 10) {
+                                if let icon = InputSourceManager.appIcon(for: bundleID, size: 22) {
+                                    Image(nsImage: icon)
+                                        .resizable()
+                                        .frame(width: 22, height: 22)
+                                } else {
+                                    Image(systemName: "app.fill")
+                                        .font(.system(size: 16))
+                                        .foregroundStyle(p.onSurfaceMuted)
+                                        .frame(width: 22, height: 22)
+                                }
+
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(InputSourceManager.appName(for: bundleID))
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .foregroundStyle(p.onSurface)
+                                        .lineLimit(1)
+                                    Text(bundleID)
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(p.onSurfaceMuted)
+                                        .lineLimit(1)
+                                }
+
+                                Spacer(minLength: 8)
+
+                                MD3Dropdown(
+                                    selection: Binding(
+                                        get: { sourceID },
+                                        set: { newID in
+                                            inputSourceManager.setRule(bundleID: bundleID, sourceID: newID, applyIfCurrent: true)
+                                        }
+                                    ),
+                                    options: sources.map { MD3DropdownOption($0.id, title: $0.name) },
+                                    width: 170
+                                )
+
+                                Button(role: .destructive) {
+                                    inputSourceManager.setRule(bundleID: bundleID, sourceID: nil, applyIfCurrent: true)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(p.onSurfaceMuted)
+                                        .frame(width: 26, height: 26)
+                                }
+                                .buttonStyle(.plain)
+                                .help("删除规则")
+                            }
+                            .padding(.vertical, 5)
+
+                            if idx < sortedRules.count - 1 {
+                                MD3Divider()
+                            }
+                        }
+                    }
+                }
+            }
+
+            MD3SettingsCard(title: "清洁模式", p: p) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(p.primaryContainer)
+                            .frame(width: 34, height: 34)
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(p.onPrimaryContainer)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("锁定键盘与媒体键，并全屏黑屏")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(p.onSurface)
+                        Text("方便擦拭键盘与屏幕。移动鼠标即可显示“退出清洁模式”按钮；也可从菜单栏或启动器搜索“清洁模式”进入。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.onSurfaceMuted)
+                    }
+
+                    Spacer()
+
+                    Button("进入清洁模式") {
+                        CleanModeController.shared.enter()
+                    }
+                    .buttonStyle(MD3FilledButtonStyle())
                 }
             }
         }

@@ -1,6 +1,21 @@
 import AppKit
 import InvokeCatCore
 
+private final class ClosureMenuItem: NSMenuItem {
+    private let handler: () -> Void
+
+    init(_ title: String, checked: Bool = false, keyEquivalent: String = "", handler: @escaping () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(fire), keyEquivalent: keyEquivalent)
+        target = self
+        state = checked ? .on : .off
+    }
+
+    required init(coder: NSCoder) { fatalError() }
+
+    @objc private func fire() { handler() }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
@@ -26,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = AppSearchService.shared
         ClipboardManager.shared.startMonitoring()
         MouseSelectionMonitor.shared.start()
+        InputSourceManager.shared.start()
 
         // Show first-launch Accessibility onboarding wizard when not yet trusted
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
@@ -38,9 +54,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        CleanModeController.shared.exit(animated: false)
         HotKeyManager.shared.unregisterAll()
         ClipboardManager.shared.stopMonitoring()
         MouseSelectionMonitor.shared.stop()
+        InputSourceManager.shared.stop()
     }
 
     func applicationDidResignActive(_ notification: Notification) {
@@ -72,6 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MouseSelectionMonitor.shared.onTextSelected = { text, point, immediateExpand in
             Task { @MainActor in
                 guard !LauncherWindowController.shared.isVisible else { return }
+                guard !CleanModeController.shared.isActive else { return }
                 SelectionPopoverController.shared.handleTextSelected(text, at: point, immediateExpand: immediateExpand)
             }
         }
@@ -87,11 +106,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let settings = AppSettingsStore.shared.data
         HotKeyManager.shared.register(id: HotKeyID.launcher, combo: settings.launcherHotKey) {
             Task { @MainActor in
+                guard !CleanModeController.shared.isActive else { return }
                 LauncherWindowController.shared.toggle(mode: .search)
             }
         }
         HotKeyManager.shared.register(id: HotKeyID.clipboard, combo: settings.clipboardHotKey) {
             Task { @MainActor in
+                guard !CleanModeController.shared.isActive else { return }
                 LauncherWindowController.shared.toggle(mode: .clipboard)
             }
         }
@@ -99,6 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             HotKeyManager.shared.register(id: HotKeyID.selection, combo: settings.resolvedSelectionHotKey) {
                 Task { @MainActor in
                     guard !LauncherWindowController.shared.isVisible else { return }
+                    guard !CleanModeController.shared.isActive else { return }
                     MouseSelectionMonitor.shared.captureSelectionNow(immediateExpand: true)
                 }
             }
@@ -161,6 +183,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.removeAllItems()
 
         let settings = AppSettingsStore.shared.data
+        let inputManager = InputSourceManager.shared
+        inputManager.refreshAvailableSources()
+        let sources = inputManager.availableSources
 
         let openLauncher = NSMenuItem(
             title: "打开启动器 (\(settings.launcherHotKey.displayString))",
@@ -185,6 +210,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         openSnippets.target = self
         menu.addItem(openSnippets)
+
+        menu.addItem(.separator())
+
+        // Input source auto-switching section (from InputPrimary)
+        if let bundleID = inputManager.lastActiveBundleID {
+            let currentItem = NSMenuItem(
+                title: "“\(InputSourceManager.appName(for: bundleID))” 使用",
+                action: nil,
+                keyEquivalent: ""
+            )
+            currentItem.image = InputSourceManager.appIcon(for: bundleID)
+            currentItem.submenu = makeInputSourceMenu(
+                sources: sources,
+                selected: settings.resolvedInputSourceRules[bundleID],
+                noneTitle: "跟随默认"
+            ) { sourceID in
+                InputSourceManager.shared.setRule(bundleID: bundleID, sourceID: sourceID, applyIfCurrent: true)
+            }
+            menu.addItem(currentItem)
+        }
+
+        let defaultSourceItem = NSMenuItem(title: "其他应用默认使用", action: nil, keyEquivalent: "")
+        defaultSourceItem.submenu = makeInputSourceMenu(
+            sources: sources,
+            selected: settings.defaultInputSourceID,
+            noneTitle: "不切换"
+        ) { sourceID in
+            InputSourceManager.shared.setDefaultSource(sourceID)
+        }
+        menu.addItem(defaultSourceItem)
+
+        let sortedRules = settings.resolvedInputSourceRules.sorted {
+            InputSourceManager.appName(for: $0.key)
+                .localizedStandardCompare(InputSourceManager.appName(for: $1.key)) == .orderedAscending
+        }
+        if !sortedRules.isEmpty {
+            let rulesParent = NSMenuItem(title: "已设置输入法的应用 (\(sortedRules.count))", action: nil, keyEquivalent: "")
+            let rulesSubmenu = NSMenu()
+            for (bundleID, sourceID) in sortedRules {
+                let sourceName = sources.first(where: { $0.id == sourceID })?.name ?? sourceID
+                let ruleItem = NSMenuItem(
+                    title: "\(InputSourceManager.appName(for: bundleID)) → \(sourceName)",
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                ruleItem.image = InputSourceManager.appIcon(for: bundleID)
+                ruleItem.submenu = makeInputSourceMenu(
+                    sources: sources,
+                    selected: sourceID,
+                    noneTitle: "删除规则"
+                ) { newID in
+                    InputSourceManager.shared.setRule(bundleID: bundleID, sourceID: newID, applyIfCurrent: true)
+                }
+                rulesSubmenu.addItem(ruleItem)
+            }
+            rulesParent.submenu = rulesSubmenu
+            menu.addItem(rulesParent)
+        }
+
+        let cleanItem = ClosureMenuItem("清洁模式（锁屏与键盘）") {
+            DispatchQueue.main.async {
+                CleanModeController.shared.enter()
+            }
+        }
+        menu.addItem(cleanItem)
 
         menu.addItem(.separator())
 
@@ -223,6 +313,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         quitItem.target = self
         menu.addItem(quitItem)
+    }
+
+    private func makeInputSourceMenu(
+        sources: [InputSourceInfo],
+        selected: String?,
+        noneTitle: String,
+        onSelect: @escaping (String?) -> Void
+    ) -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(ClosureMenuItem(noneTitle, checked: selected == nil) {
+            onSelect(nil)
+        })
+        menu.addItem(.separator())
+        for source in sources {
+            menu.addItem(ClosureMenuItem(source.name, checked: source.id == selected) {
+                onSelect(source.id)
+            })
+        }
+        return menu
     }
 
     @objc private func menuOpenLauncher() {

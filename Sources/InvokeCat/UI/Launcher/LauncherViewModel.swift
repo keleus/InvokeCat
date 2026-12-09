@@ -17,6 +17,7 @@ enum LauncherResultItem: Identifiable, Equatable {
     case openClipboard
     case openSnippets
     case openChineseNumeral
+    case enterCleanMode
     case openSettings(tab: SettingsTab, title: String, subtitle: String)
     case app(AppEntry)
 
@@ -28,6 +29,7 @@ enum LauncherResultItem: Identifiable, Equatable {
         case .openClipboard: return "action:clipboard"
         case .openSnippets: return "action:snippets"
         case .openChineseNumeral: return "action:chineseNumeral"
+        case .enterCleanMode: return "action:cleanMode"
         case .openSettings(let tab, _, _): return "action:settings:\(tab)"
         case .app(let entry): return "app:\(entry.id)"
         }
@@ -159,7 +161,8 @@ final class LauncherViewModel: ObservableObject {
             let builtIns: [(LauncherResultItem, String)] = [
                 (.openChineseNumeral, "大写数字"),
                 (.openClipboard, "剪切板历史"),
-                (.openSnippets, "常用词与备忘")
+                (.openSnippets, "常用词与备忘"),
+                (.enterCleanMode, "清洁模式")
             ]
             for (builtIn, title) in builtIns {
                 candidates.append((builtIn, title, usage.frecencyScore(for: builtIn.id, now: now)))
@@ -335,6 +338,14 @@ final class LauncherViewModel: ObservableObject {
         ) {
             let item: LauncherResultItem = .openSnippets
             launchCandidates.append((item, "常用词与备忘", score + usage.searchBoost(for: item.id, now: now), usage.frecencyScore(for: item.id, now: now)))
+        }
+
+        if let score = bestKeywordScore(
+            query: trimmed,
+            candidates: ["清洁模式", "清洁", "锁屏", "锁键盘", "擦键盘", "清灰", "clean", "cleanmode", "lock", "qj", "qjms", "qingjie"]
+        ) {
+            let item: LauncherResultItem = .enterCleanMode
+            launchCandidates.append((item, "清洁模式", score + usage.searchBoost(for: item.id, now: now), usage.frecencyScore(for: item.id, now: now)))
         }
 
         if let settingsItem = matchedSettingsItem(for: lower),
@@ -606,9 +617,17 @@ final class LauncherViewModel: ObservableObject {
         guard !lower.isEmpty else { return nil }
 
         let generalKeywords = ["settings", "setting", "preferences", "pref", "config", "hotkey", "shortcut", "设置", "偏好设置", "快捷键", "热键", "shezhi", "sz", "kuaijiejian", "kjj"]
+        let inputSourceKeywords = ["输入法", "默认输入法", "切换输入法", "ime", "input", "inputsource", "inputprimary", "srf", "shurufa"]
         let selectionKeywords = ["划词", "selection", "huaci", "hc"]
         let translationKeywords = ["翻译", "大模型", "llm", "translate", "api", "openai", "deepseek", "fanyi", "fy"]
 
+        if inputSourceKeywords.contains(where: { $0.contains(lower) || lower.contains($0) }) {
+            return .openSettings(
+                tab: .inputSource,
+                title: "InvokeCat 输入法与清洁模式设置",
+                subtitle: "配置按应用自动切换输入法规则、默认输入法与清洁模式"
+            )
+        }
         if selectionKeywords.contains(where: { $0.contains(lower) || lower.contains($0) }) {
             return .openSettings(
                 tab: .selection,

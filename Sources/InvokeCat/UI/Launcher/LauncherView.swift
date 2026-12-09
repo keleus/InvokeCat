@@ -266,6 +266,13 @@ struct LauncherView: View {
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(fg)
             }
+        case .enterCleanMode:
+            ZStack {
+                Circle().fill(bg)
+                Image(systemName: "sparkles")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(fg)
+            }
         case .openSettings:
             ZStack {
                 Circle().fill(bg)
@@ -289,6 +296,7 @@ struct LauncherView: View {
         case .openClipboard: return "剪切板历史"
         case .openSnippets: return "常用词与备忘"
         case .openChineseNumeral: return "大写数字"
+        case .enterCleanMode: return "清洁模式"
         case .openSettings(_, let title, _): return title
         case .app(let entry): return entry.displayName
         }
@@ -313,6 +321,7 @@ struct LauncherView: View {
         case .openClipboard: return "\(ClipboardManager.shared.items.count) 条 · \(AppSettingsStore.shared.data.clipboardHotKey.displayString)"
         case .openSnippets: return "本地加密存储 · 银行卡 / API Key / 备忘"
         case .openChineseNumeral: return "壹拾元整 · 金融大写转换"
+        case .enterCleanMode: return "锁定键盘并全屏黑屏 · 移动鼠标退出"
         case .openSettings(_, _, let subtitle): return subtitle
         case .app(let entry):
             return entry.name != entry.displayName ? entry.name : nil
@@ -327,6 +336,7 @@ struct LauncherView: View {
         case .openClipboard: return "剪切板"
         case .openSnippets: return "备忘"
         case .openChineseNumeral: return "工具"
+        case .enterCleanMode: return "工具"
         case .openSettings: return "设置"
         case .app: return "应用"
         }

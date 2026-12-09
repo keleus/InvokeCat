@@ -350,4 +350,32 @@ final class InvokeCatCoreTests: XCTestCase {
         XCTAssertEqual(reloaded.count(for: "action:chineseNumeral"), 5)
         XCTAssertEqual(reloaded.count(for: "app:/Applications/Safari.app"), 4)
     }
+
+    func testInputSourceRulesAndInputPrimaryMigration() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("invokecat-input-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let suiteName = "test.inputprimary.\(UUID().uuidString)"
+        let legacyDefaults = UserDefaults(suiteName: suiteName)!
+        defer { legacyDefaults.removePersistentDomain(forName: suiteName) }
+
+        legacyDefaults.set(["com.apple.Terminal": "com.apple.keylayout.ABC"], forKey: "rules")
+        legacyDefaults.set("com.tencent.inputmethod.wetype.pinyin", forKey: "defaultSource")
+
+        let settingsURL = tmpDir.appendingPathComponent("settings.json")
+        let store = AppSettingsStore(fileURL: settingsURL, legacyInputPrimaryDefaults: legacyDefaults)
+
+        XCTAssertEqual(store.data.hasMigratedInputPrimary, true)
+        XCTAssertEqual(store.data.defaultInputSourceID, "com.tencent.inputmethod.wetype.pinyin")
+        XCTAssertEqual(store.data.targetInputSourceID(for: "com.apple.Terminal"), "com.apple.keylayout.ABC")
+        XCTAssertEqual(store.data.targetInputSourceID(for: "com.apple.Safari"), "com.tencent.inputmethod.wetype.pinyin")
+
+        // Override rule & remove rule
+        store.data.setInputSourceRule(bundleID: "com.apple.Safari", sourceID: "com.apple.keylayout.ABC")
+        XCTAssertEqual(store.data.targetInputSourceID(for: "com.apple.Safari"), "com.apple.keylayout.ABC")
+
+        store.data.setInputSourceRule(bundleID: "com.apple.Safari", sourceID: nil)
+        XCTAssertEqual(store.data.targetInputSourceID(for: "com.apple.Safari"), "com.tencent.inputmethod.wetype.pinyin")
+    }
 }

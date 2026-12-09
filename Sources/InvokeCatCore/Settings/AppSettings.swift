@@ -202,7 +202,7 @@ public struct ResolvedTranslationChannel: Identifiable, Equatable, Hashable, Sen
 }
 
 public struct AppSettingsData: Codable, Equatable, Sendable {
-    public var settingsSchemaVersion: Int? = 5
+    public var settingsSchemaVersion: Int? = 6
 
     // Appearance
     public var surfaceStyle: WindowSurfaceStyle? = .solid
@@ -213,6 +213,12 @@ public struct AppSettingsData: Codable, Equatable, Sendable {
     // Hotkeys
     public var launcherHotKey: HotKeyCombo = .defaultLauncher
     public var clipboardHotKey: HotKeyCombo = .defaultClipboard
+
+    // Input Source Auto-Switching (merged from InputPrimary)
+    public var inputSourceSwitchingEnabled: Bool? = true
+    public var inputSourceRules: [String: String]? = [:]
+    public var defaultInputSourceID: String? = nil
+    public var hasMigratedInputPrimary: Bool? = false
 
     // Clipboard
     public var clipboardEnabled: Bool = true
@@ -374,6 +380,28 @@ public struct AppSettingsData: Codable, Equatable, Sendable {
     public var activeLLMChannels: [LLMChannelConfig] {
         resolvedLLMChannels.filter { $0.isReady }
     }
+
+    public var resolvedInputSourceSwitchingEnabled: Bool {
+        inputSourceSwitchingEnabled ?? true
+    }
+
+    public var resolvedInputSourceRules: [String: String] {
+        inputSourceRules ?? [:]
+    }
+
+    public func targetInputSourceID(for bundleID: String) -> String? {
+        resolvedInputSourceRules[bundleID] ?? defaultInputSourceID
+    }
+
+    public mutating func setInputSourceRule(bundleID: String, sourceID: String?) {
+        var rules = resolvedInputSourceRules
+        if let sourceID, !sourceID.isEmpty {
+            rules[bundleID] = sourceID
+        } else {
+            rules.removeValue(forKey: bundleID)
+        }
+        inputSourceRules = rules
+    }
 }
 
 public final class AppSettingsStore: ObservableObject {
@@ -389,6 +417,7 @@ public final class AppSettingsStore: ObservableObject {
 
     private var isLoading = false
     private let fileURL: URL
+    private let legacyInputPrimaryDefaults: UserDefaults?
 
     public static var appSupportDirectory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -397,8 +426,9 @@ public final class AppSettingsStore: ObservableObject {
         return dir
     }
 
-    public init(fileURL: URL? = nil) {
+    public init(fileURL: URL? = nil, legacyInputPrimaryDefaults: UserDefaults? = UserDefaults(suiteName: "local.inputprimary")) {
         self.fileURL = fileURL ?? Self.appSupportDirectory.appendingPathComponent("settings.json")
+        self.legacyInputPrimaryDefaults = legacyInputPrimaryDefaults
         self.data = AppSettingsData()
         load()
     }
@@ -406,12 +436,17 @@ public final class AppSettingsStore: ObservableObject {
     public func load() {
         isLoading = true
         defer { isLoading = false }
-        guard FileManager.default.fileExists(atPath: fileURL.path),
-              let raw = try? Data(contentsOf: fileURL),
-              var decoded = try? JSONDecoder().decode(AppSettingsData.self, from: raw) else {
-            return
-        }
+        var decoded: AppSettingsData
         var migrated = false
+
+        if FileManager.default.fileExists(atPath: fileURL.path),
+           let raw = try? Data(contentsOf: fileURL),
+           let loaded = try? JSONDecoder().decode(AppSettingsData.self, from: raw) {
+            decoded = loaded
+        } else {
+            decoded = AppSettingsData()
+        }
+
         if (decoded.settingsSchemaVersion ?? 1) < 2 {
             if decoded.clipboardHotKey == .legacyDefaultClipboard {
                 decoded.clipboardHotKey = .defaultClipboard
@@ -449,6 +484,27 @@ public final class AppSettingsStore: ObservableObject {
                 decoded.llmChannels = channels
             }
             decoded.settingsSchemaVersion = 5
+            migrated = true
+        }
+        if (decoded.settingsSchemaVersion ?? 1) < 6 || decoded.hasMigratedInputPrimary != true {
+            if let legacy = legacyInputPrimaryDefaults {
+                let legacyRules = legacy.dictionary(forKey: "rules") as? [String: String] ?? [:]
+                let legacyDefault = legacy.string(forKey: "defaultSource")
+                if (decoded.inputSourceRules?.isEmpty ?? true) && !legacyRules.isEmpty {
+                    decoded.inputSourceRules = legacyRules
+                }
+                if decoded.defaultInputSourceID == nil, let legacyDefault, !legacyDefault.isEmpty {
+                    decoded.defaultInputSourceID = legacyDefault
+                }
+            }
+            if decoded.inputSourceSwitchingEnabled == nil {
+                decoded.inputSourceSwitchingEnabled = true
+            }
+            if decoded.inputSourceRules == nil {
+                decoded.inputSourceRules = [:]
+            }
+            decoded.hasMigratedInputPrimary = true
+            decoded.settingsSchemaVersion = 6
             migrated = true
         }
         self.data = decoded
