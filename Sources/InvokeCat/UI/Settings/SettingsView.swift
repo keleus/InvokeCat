@@ -75,6 +75,7 @@ struct SettingsView: View {
     @ObservedObject var inputSourceManager = InputSourceManager.shared
     @ObservedObject var snippetStore = SnippetStore.shared
     @ObservedObject var cloudSync = CloudSyncManager.shared
+    @ObservedObject var updateManager = UpdateManager.shared
     @Binding var selectedTab: SettingsTab
     let onHotKeysChanged: () -> Void
 
@@ -154,6 +155,13 @@ struct SettingsView: View {
         Binding(
             get: { store.data.resolvedBilibiliModel },
             set: { store.data.bilibiliModel = $0 }
+        )
+    }
+
+    private var autoCheckUpdatesBinding: Binding<Bool> {
+        Binding(
+            get: { store.data.resolvedAutoCheckUpdates },
+            set: { store.data.autoCheckUpdates = $0 }
         )
     }
 
@@ -247,6 +255,12 @@ struct SettingsView: View {
                     .foregroundStyle(active ? p.onSecondaryContainer : p.onSurfaceVariant)
 
                 Spacer()
+
+                if tab == .general && updateManager.hasAvailableUpdate {
+                    Circle()
+                        .fill(p.primary)
+                        .frame(width: 7, height: 7)
+                }
             }
             .padding(.horizontal, 14)
             .frame(height: 36)
@@ -399,12 +413,171 @@ struct SettingsView: View {
                         }
                         .buttonStyle(MD3OutlinedButtonStyle())
                     } else {
-                        Button("前往授权") {
-                            AccessibilityHelper.requestPermissionPrompt()
-                            AccessibilityHelper.openAccessibilitySettings()
+                        HStack(spacing: 8) {
+                            Button("重置旧记录") {
+                                AccessibilityHelper.resetAccessibilityPermission()
+                                AccessibilityHelper.requestPermissionPrompt()
+                                AccessibilityHelper.openAccessibilitySettings()
+                            }
+                            .buttonStyle(MD3OutlinedButtonStyle())
+                            .help("更新后如果列表中已勾选但功能无效，可点此清理旧签名记录后重新授权")
+
+                            Button("前往授权") {
+                                AccessibilityHelper.requestPermissionPrompt()
+                                AccessibilityHelper.openAccessibilitySettings()
+                            }
+                            .buttonStyle(MD3FilledButtonStyle())
+                        }
+                    }
+                }
+            }
+
+            updateSettingsCard(p)
+        }
+    }
+
+    private func updateSettingsCard(_ p: MD3Palette) -> some View {
+        MD3SettingsCard(title: "软件更新（GitHub Releases）", p: p) {
+            MD3SettingsRow(
+                title: "当前版本 \(updateManager.displayCurrentVersion)",
+                subtitle: "从 github.com/keleus/InvokeCat 检查新版本；内置更新无需再次执行 xattr 命令",
+                p: p
+            ) {
+                HStack(spacing: 8) {
+                    Button("Releases") {
+                        updateManager.openReleasesPage(release: updateManager.availableRelease)
+                    }
+                    .buttonStyle(MD3OutlinedButtonStyle())
+
+                    switch updateManager.state {
+                    case .checking:
+                        ProgressView()
+                            .controlSize(.small)
+                            .frame(width: 22)
+                    case let .available(release, asset):
+                        Button("更新至 \(release.displayVersion)") {
+                            updateManager.downloadAndInstall(release: release, asset: asset)
+                        }
+                        .buttonStyle(MD3FilledButtonStyle())
+                    case .downloading:
+                        Button("取消下载") {
+                            updateManager.cancelDownload()
+                        }
+                        .buttonStyle(MD3OutlinedButtonStyle())
+                    case .installing:
+                        ProgressView()
+                            .controlSize(.small)
+                            .frame(width: 22)
+                    default:
+                        Button("检查更新") {
+                            Task { @MainActor in
+                                await updateManager.checkForUpdates(userInitiated: true)
+                            }
                         }
                         .buttonStyle(MD3FilledButtonStyle())
                     }
+                }
+            }
+
+            MD3Divider()
+
+            MD3SettingsRow(
+                title: "启动时自动检查更新",
+                subtitle: "后台静默检查 GitHub 最新 Release 标签",
+                p: p
+            ) {
+                Toggle("", isOn: autoCheckUpdatesBinding)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .tint(p.primary)
+            }
+
+            switch updateManager.state {
+            case .idle:
+                EmptyView()
+            case .checking:
+                MD3Divider()
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在查询 GitHub 最新 Release…")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.onSurfaceVariant)
+                }
+            case let .upToDate(version, checkedAt):
+                MD3Divider()
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.success)
+                    Text("当前已是最新版本（\(version)），检查于 \(Self.syncDateFormatter.string(from: checkedAt))")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.onSurfaceVariant)
+                }
+            case let .available(release, asset):
+                MD3Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(p.primary)
+                        Text("发现新版本 \(release.displayVersion)\(release.name.map { $0.isEmpty ? "" : " · \($0)" } ?? "")")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(p.onSurface)
+                        if let asset {
+                            Spacer()
+                            Text(ByteCountFormatter.string(fromByteCount: asset.size, countStyle: .file))
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(p.onSurfaceMuted)
+                        }
+                    }
+
+                    if let notes = release.body?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
+                        Text(notes)
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.onSurfaceVariant)
+                            .lineLimit(6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(p.surfaceContainerLow)
+                            )
+                    }
+                }
+            case let .downloading(release, progress):
+                MD3Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("正在下载 \(release.displayVersion)…")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(p.onSurface)
+                        Spacer()
+                        Text("\(Int(progress * 100))%")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(p.onSurfaceVariant)
+                    }
+                    ProgressView(value: progress)
+                        .tint(p.primary)
+                }
+            case let .installing(_, message):
+                MD3Divider()
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(message)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.onSurfaceVariant)
+                }
+            case let .failed(message):
+                MD3Divider()
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.warning)
+                    Text(message)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.onSurfaceVariant)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }

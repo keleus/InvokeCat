@@ -268,6 +268,9 @@ public struct AppSettingsData: Codable, Equatable, Sendable {
     public var cloudSyncDeviceID: String? = nil
     public var syncableSettingsUpdatedAt: Date? = nil
 
+    // Updates (local-only preference)
+    public var autoCheckUpdates: Bool? = true
+
     public init() {}
 
     public var resolvedSurfaceStyle: WindowSurfaceStyle {
@@ -411,6 +414,10 @@ public struct AppSettingsData: Codable, Equatable, Sendable {
 
     public var resolvedCloudSyncEnabled: Bool {
         cloudSyncEnabled ?? false
+    }
+
+    public var resolvedAutoCheckUpdates: Bool {
+        autoCheckUpdates ?? true
     }
 
     public var resolvedSyncableSettingsUpdatedAt: Date {

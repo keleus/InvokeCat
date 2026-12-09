@@ -44,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MouseSelectionMonitor.shared.start()
         InputSourceManager.shared.start()
         CloudSyncManager.shared.start()
+        UpdateManager.shared.start()
 
         workspaceActivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
@@ -58,8 +59,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        // Show first-launch Accessibility onboarding wizard when not yet trusted
+        // Show first-launch Accessibility onboarding wizard or post-update permission reminder
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
+            UpdateManager.shared.handlePostUpdateAccessibilityIfNeeded()
             let trusted = AccessibilityHelper.isTrusted
             let hasCompleted = AppSettingsStore.shared.data.hasCompletedOnboarding ?? false
             if !trusted && !hasCompleted {
@@ -79,6 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MouseSelectionMonitor.shared.stop()
         InputSourceManager.shared.stop()
         CloudSyncManager.shared.stop()
+        UpdateManager.shared.stop()
     }
 
     func applicationDidResignActive(_ notification: Notification) {
@@ -342,6 +345,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
+        let updateTitle: String
+        if let release = UpdateManager.shared.availableRelease {
+            updateTitle = "发现新版本 \(release.displayVersion) · 立即更新…"
+        } else {
+            updateTitle = "检查更新… (\(UpdateManager.shared.displayCurrentVersion))"
+        }
+        let updateItem = NSMenuItem(
+            title: updateTitle,
+            action: #selector(menuCheckForUpdates),
+            keyEquivalent: ""
+        )
+        updateItem.target = self
+        menu.addItem(updateItem)
+
         let settingsItem = NSMenuItem(
             title: "偏好设置…",
             action: #selector(menuOpenSettings),
@@ -397,6 +414,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func menuOpenAccessibility() {
         OnboardingWindowController.shared.show()
+    }
+
+    @objc private func menuCheckForUpdates() {
+        SettingsWindowController.shared.show(tab: .general)
+        if !UpdateManager.shared.hasAvailableUpdate && !UpdateManager.shared.isBusy {
+            Task { @MainActor in
+                await UpdateManager.shared.checkForUpdates(userInitiated: true)
+            }
+        }
     }
 
     @objc private func menuOpenSettings() {

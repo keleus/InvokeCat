@@ -5,17 +5,42 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="InvokeCat"
 BUILD_CONFIG="release"
 INSTALL_APP=false
+ARCH_MODE="host"
+FORCE_ADHOC=false
+VERSION_OVERRIDE=""
 
-for arg in "$@"; do
-  case "$arg" in
+while [[ $# -gt 0 ]]; do
+  case "$1" in
     --install)
       INSTALL_APP=true
+      shift
+      ;;
+    --universal)
+      ARCH_MODE="universal"
+      shift
+      ;;
+    --arch)
+      ARCH_MODE="${2:-}"
+      if [[ "$ARCH_MODE" != "universal" && "$ARCH_MODE" != "arm64" && "$ARCH_MODE" != "x86_64" && "$ARCH_MODE" != "host" ]]; then
+        echo "Error: --arch must be one of: universal, arm64, x86_64, host" >&2
+        exit 1
+      fi
+      shift 2
+      ;;
+    --ad-hoc)
+      FORCE_ADHOC=true
+      shift
+      ;;
+    --version)
+      VERSION_OVERRIDE="${2:-}"
+      shift 2
       ;;
     debug|release)
-      BUILD_CONFIG="$arg"
+      BUILD_CONFIG="$1"
+      shift
       ;;
     *)
-      echo "Usage: $0 [debug|release] [--install]" >&2
+      echo "Usage: $0 [debug|release] [--install] [--universal | --arch universal|arm64|x86_64] [--ad-hoc] [--version X.Y.Z]" >&2
       exit 1
       ;;
   esac
@@ -27,7 +52,6 @@ CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
 
-echo "==> Building $APP_NAME ($BUILD_CONFIG)..."
 cd "$ROOT_DIR"
 EXTRA_FLAGS=()
 if [[ -n "${SWIFTPM_CACHE_DIR:-}" ]]; then
@@ -37,14 +61,37 @@ if [[ -n "${SWIFTPM_CACHE_DIR:-}" ]]; then
   EXTRA_FLAGS=(--disable-sandbox --cache-path "$SWIFTPM_CACHE_DIR/swiftpm" --config-path "$SWIFTPM_CACHE_DIR/swiftpm" --security-path "$SWIFTPM_CACHE_DIR/swiftpm")
 fi
 
-swift build -c "$BUILD_CONFIG" "${EXTRA_FLAGS[@]}"
+ARCH_FLAGS=()
+case "$ARCH_MODE" in
+  universal)
+    ARCH_FLAGS=(--arch arm64 --arch x86_64)
+    ;;
+  arm64|x86_64)
+    ARCH_FLAGS=(--arch "$ARCH_MODE")
+    ;;
+  host)
+    ;;
+esac
 
-BIN_DIR="$(swift build -c "$BUILD_CONFIG" "${EXTRA_FLAGS[@]}" --show-bin-path)"
+echo "==> Building $APP_NAME ($BUILD_CONFIG, arch: $ARCH_MODE)..."
+swift build -c "$BUILD_CONFIG" "${ARCH_FLAGS[@]}" "${EXTRA_FLAGS[@]}"
+
+BIN_DIR="$(swift build -c "$BUILD_CONFIG" "${ARCH_FLAGS[@]}" "${EXTRA_FLAGS[@]}" --show-bin-path)"
 BIN_PATH="$BIN_DIR/$APP_NAME"
 
 if [[ ! -f "$BIN_PATH" ]]; then
   echo "Error: compiled binary not found at $BIN_PATH" >&2
   exit 1
+fi
+
+if [[ "$ARCH_MODE" == "universal" ]]; then
+  echo "==> Verifying universal binary slices..."
+  LIPO_INFO="$(lipo -info "$BIN_PATH")"
+  echo "    $LIPO_INFO"
+  if [[ "$LIPO_INFO" != *"arm64"* || "$LIPO_INFO" != *"x86_64"* ]]; then
+    echo "Error: expected both arm64 and x86_64 slices in universal binary." >&2
+    exit 1
+  fi
 fi
 
 echo "==> Creating app bundle at $APP_BUNDLE..."
@@ -54,6 +101,11 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$BIN_PATH" "$MACOS_DIR/$APP_NAME"
 chmod +x "$MACOS_DIR/$APP_NAME"
 cp "$ROOT_DIR/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
+
+if [[ -n "$VERSION_OVERRIDE" ]]; then
+  CLEAN_VERSION="${VERSION_OVERRIDE#v}"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $CLEAN_VERSION" "$CONTENTS_DIR/Info.plist"
+fi
 
 # Generate native macOS AppIcon.icns using CoreGraphics
 ICONSET_DIR="$DIST_DIR/AppIcon.iconset"
@@ -174,21 +226,26 @@ elif command -v sips >/dev/null 2>&1; then
 fi
 rm -rf "$ICONSET_DIR"
 
-SIGN_IDENTITY="${CODESIGN_IDENTITY:-}"
-if [[ -z "$SIGN_IDENTITY" ]]; then
-  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | grep -m1 '"InvokeCat Local Signing"' | sed -E 's/.*"([^"]+)".*/\1/' || true)"
-fi
-if [[ -z "$SIGN_IDENTITY" ]]; then
-  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | grep -m1 '"Apple Development:' | sed -E 's/.*"([^"]+)".*/\1/' || true)"
-fi
-
-if [[ -n "$SIGN_IDENTITY" ]]; then
-  echo "==> Signing app with persistent identity: $SIGN_IDENTITY"
-  codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
-else
-  echo "==> Warning: No persistent signing identity found; falling back to ad-hoc signing."
-  echo "    Run ./scripts/setup-signing.sh once so macOS Accessibility permissions persist across rebuilds."
+if [[ "$FORCE_ADHOC" == true ]]; then
+  echo "==> Signing app with ad-hoc signature (public distribution)..."
   codesign --force --deep --sign - "$APP_BUNDLE"
+else
+  SIGN_IDENTITY="${CODESIGN_IDENTITY:-}"
+  if [[ -z "$SIGN_IDENTITY" ]]; then
+    SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | grep -m1 '"InvokeCat Local Signing"' | sed -E 's/.*"([^"]+)".*/\1/' || true)"
+  fi
+  if [[ -z "$SIGN_IDENTITY" ]]; then
+    SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | grep -m1 '"Apple Development:' | sed -E 's/.*"([^"]+)".*/\1/' || true)"
+  fi
+
+  if [[ -n "$SIGN_IDENTITY" ]]; then
+    echo "==> Signing app with persistent identity: $SIGN_IDENTITY"
+    codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+  else
+    echo "==> Warning: No persistent signing identity found; falling back to ad-hoc signing."
+    echo "    Run ./scripts/setup-signing.sh once so macOS Accessibility permissions persist across rebuilds."
+    codesign --force --deep --sign - "$APP_BUNDLE"
+  fi
 fi
 
 echo "==> Done! App bundle created at:"

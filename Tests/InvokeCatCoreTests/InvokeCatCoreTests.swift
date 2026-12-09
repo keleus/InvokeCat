@@ -784,4 +784,92 @@ final class InvokeCatCoreTests: XCTestCase {
         XCTAssertEqual(store2.items.map(\.id), [keep.id])
         XCTAssertNotNil(store2.deletedTombstones[remove.id])
     }
+
+    // MARK: - GitHub Release Updater Tests
+
+    func testSemanticVersionParsingAndComparison() {
+        XCTAssertEqual(SemanticVersion(parsing: "v1.0.0"), SemanticVersion(major: 1, minor: 0, patch: 0))
+        XCTAssertEqual(SemanticVersion(parsing: "1.2"), SemanticVersion(major: 1, minor: 2, patch: 0))
+        XCTAssertEqual(SemanticVersion(parsing: "V2.3.4+build.9"), SemanticVersion(major: 2, minor: 3, patch: 4))
+        XCTAssertNil(SemanticVersion(parsing: "not-a-version"))
+
+        XCTAssertLessThan(SemanticVersion(parsing: "1.0.0")!, SemanticVersion(parsing: "1.0.1")!)
+        XCTAssertLessThan(SemanticVersion(parsing: "1.0.9")!, SemanticVersion(parsing: "1.1.0")!)
+        XCTAssertLessThan(SemanticVersion(parsing: "1.9.9")!, SemanticVersion(parsing: "2.0.0")!)
+        XCTAssertLessThan(SemanticVersion(parsing: "1.1.0-beta.1")!, SemanticVersion(parsing: "1.1.0")!)
+        XCTAssertLessThan(SemanticVersion(parsing: "1.1.0-beta.2")!, SemanticVersion(parsing: "1.1.0-beta.10")!)
+        XCTAssertEqual(SemanticVersion(parsing: "v1.0.0"), SemanticVersion(parsing: "1.0.0"))
+    }
+
+    func testGitHubReleaseEvaluationAndAssetSelection() {
+        let baseURL = URL(string: "https://github.com/keleus/InvokeCat/releases/tag/v1.1.0")!
+        let dmgUniversal = GitHubReleaseAsset(
+            name: "InvokeCat-v1.1.0-universal.dmg",
+            browserDownloadURL: URL(string: "https://example.com/InvokeCat-v1.1.0-universal.dmg")!,
+            size: 5_000_000
+        )
+        let dmgIntel = GitHubReleaseAsset(
+            name: "InvokeCat-v1.1.0-x86_64.dmg",
+            browserDownloadURL: URL(string: "https://example.com/InvokeCat-v1.1.0-x86_64.dmg")!,
+            size: 3_000_000
+        )
+        let zipUniversal = GitHubReleaseAsset(
+            name: "InvokeCat-v1.1.0-universal.zip",
+            browserDownloadURL: URL(string: "https://example.com/InvokeCat-v1.1.0-universal.zip")!,
+            size: 4_800_000
+        )
+        let checksum = GitHubReleaseAsset(
+            name: "InvokeCat-v1.1.0-universal.dmg.sha256",
+            browserDownloadURL: URL(string: "https://example.com/InvokeCat-v1.1.0-universal.dmg.sha256")!,
+            size: 100
+        )
+
+        let release = GitHubReleaseInfo(
+            tagName: "v1.1.0",
+            name: "InvokeCat v1.1.0",
+            body: "Bug fixes",
+            htmlURL: baseURL,
+            assets: [zipUniversal, dmgIntel, checksum, dmgUniversal]
+        )
+
+        let preferredArm = release.preferredInstallAsset(architecture: "arm64")
+        XCTAssertEqual(preferredArm, dmgUniversal)
+        XCTAssertEqual(release.checksumAsset(for: dmgUniversal), checksum)
+
+        let availabilityNew = GitHubReleaseUpdaterCore.evaluate(
+            currentVersion: "1.0.0",
+            latestRelease: release,
+            architecture: "arm64"
+        )
+        XCTAssertEqual(availabilityNew, .updateAvailable(release: release, asset: dmgUniversal))
+
+        let availabilitySame = GitHubReleaseUpdaterCore.evaluate(
+            currentVersion: "1.1.0",
+            latestRelease: release,
+            architecture: "arm64"
+        )
+        XCTAssertEqual(availabilitySame, .upToDate)
+    }
+
+    func testSHA256ParsingAndFileDigest() throws {
+        let tmpFile = FileManager.default.temporaryDirectory.appendingPathComponent("invokecat-sha-\(UUID().uuidString).bin")
+        try Data("InvokeCat".utf8).write(to: tmpFile)
+        defer { try? FileManager.default.removeItem(at: tmpFile) }
+
+        let digest = try GitHubReleaseUpdaterCore.sha256Hex(of: tmpFile)
+        XCTAssertEqual(digest.count, 64)
+
+        let shasumText = """
+        \(digest)  InvokeCat-v1.0.0-universal.dmg
+        0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  other.dmg
+        """
+        XCTAssertEqual(
+            GitHubReleaseUpdaterCore.parseSHA256(from: shasumText, matchingFileName: "InvokeCat-v1.0.0-universal.dmg"),
+            digest
+        )
+        XCTAssertEqual(
+            GitHubReleaseUpdaterCore.parseSHA256(from: digest, matchingFileName: "anything.dmg"),
+            digest
+        )
+    }
 }

@@ -24,12 +24,49 @@
   - 支持直接选择 **iCloud Drive 目录**（无需苹果付费开发者账号）或坚果云 / Dropbox / OneDrive / Syncthing 等自定义同步目录。
   - 使用用户主密码通过 PBKDF2-HMAC-SHA256 + AES-256-GCM 整包加密同步偏好设置（含大模型与 Google API Key）与加密常用词（按条目合并并支持软删除同步），主密码安全保存在本机钥匙串。
   - **仅本机保留、绝不同步**：按应用切换输入法规则、剪切板历史与图片、启动器应用使用频率与本机同步路径。
+- **GitHub Releases 内置检查与一键更新**
+  - 支持在菜单栏「检查更新…」或「偏好设置 → 通用 → 软件更新」直接检查最新 GitHub Release、校验 SHA-256 并下载 DMG 自动替换重启，**后续更新无需再次执行 `xattr` 解除隔离**。
 
-## 构建与本机固定签名
+## 下载与安装（DMG）
+
+> 适用系统：macOS 14.0+（Universal 通用包，同时支持 Apple Silicon 与 Intel Mac）
+
+### 方式一：下载 DMG 并通过命令行解除隔离
+
+1. 前往 [GitHub Releases](https://github.com/keleus/InvokeCat/releases/latest) 下载 `InvokeCat-v*-universal.dmg`。
+2. 双击挂载 DMG，将 `InvokeCat.app` 拖入 **Applications（应用程序）** 文件夹。
+3. 由于公开版使用免费 ad-hoc 签名（未经过 Apple Developer ID 公证），通过浏览器下载的应用会带有 macOS 隔离属性，请在「终端」执行一次以下命令解除隔离：
 
 ```bash
-# 1. 首次在当前 Mac 上初始化本机固定代码签名证书（仅需执行一次）
-#    签名固定后，后续重新打包更新 InvokeCat.app 不会丢失「辅助功能」权限
+xattr -cr /Applications/InvokeCat.app
+```
+
+4. 正常打开 **InvokeCat**，首次使用**鼠标划词**、**剪切板自动粘贴**与**清洁模式**功能时，在「系统设置 → 隐私与安全性 → 辅助功能」中勾选 **InvokeCat**。
+
+### 方式二：终端一键安装最新 Release（免手动 `xattr`）
+
+```bash
+DMG_URL="$(curl -fsSL https://api.github.com/repos/keleus/InvokeCat/releases/latest | grep -oE 'https://[^"]+universal\.dmg' | head -n1)" && \
+curl -fL "$DMG_URL" -o /tmp/InvokeCat.dmg && \
+hdiutil attach -nobrowse -readonly -mountpoint /tmp/InvokeCatMount /tmp/InvokeCat.dmg && \
+rm -rf /Applications/InvokeCat.app && \
+ditto /tmp/InvokeCatMount/InvokeCat.app /Applications/InvokeCat.app && \
+hdiutil detach /tmp/InvokeCatMount -force && \
+rm -f /tmp/InvokeCat.dmg && \
+xattr -dr com.apple.quarantine /Applications/InvokeCat.app 2>/dev/null || true && \
+open /Applications/InvokeCat.app
+```
+
+### 关于后续更新与权限说明
+
+- **不需要再执行 `xattr`**：通过 InvokeCat 内置「检查更新」自动下载安装时，不会触发 macOS 隔离拦截。
+- **辅助功能权限提示**：由于公开版为 ad-hoc 签名，新版本二进制哈希变更后 macOS 可能会要求重新勾选一次「辅助功能」权限；更新重启后应用会自动检测并提供一键「重置旧记录并打开辅助功能设置」引导。
+
+## 从源码构建与打包 DMG
+
+```bash
+# 1. 首次在当前 Mac 上初始化本机固定代码签名证书（仅需执行一次，仅限本机开发）
+#    签名固定后，后续本机重新打包更新 InvokeCat.app 不会丢失「辅助功能」权限
 ./scripts/setup-signing.sh
 
 # 2. 运行核心单元测试
@@ -37,6 +74,7 @@ swift test
 
 # 3. 编译并打包成 dist/InvokeCat.app（加 --install 可直接安装到 /Applications 并启动）
 ./scripts/bundle.sh --install
-```
 
-> 首次使用**鼠标划词**、**剪切板自动粘贴**与**清洁模式**功能时，请在「系统设置 → 隐私与安全性 → 辅助功能」中勾选 **InvokeCat**。
+# 4. 打包 Universal（arm64 + x86_64）发布版 DMG 及 SHA-256 校验文件
+./scripts/package-dmg.sh
+```
