@@ -279,31 +279,83 @@ struct SelectionPopoverView: View {
     }
 
     private func footerBar(_ p: MD3Palette) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             if viewModel.rows.count > 1 {
                 MD3KeyHint("↑↓", "选择")
             }
             MD3KeyHint("↩", "复制")
             if viewModel.translationTriggered && !viewModel.isInSubmenu && viewModel.availableChannels.count > 1 {
-                MD3KeyHint("Tab", "切换渠道")
-            }
-            if viewModel.hasAutoDecode || !viewModel.translationTriggered {
-                MD3KeyHint("→", viewModel.isInSubmenu ? "继续" : "编解码")
+                MD3KeyHint("Tab", "渠道")
             }
             if viewModel.isInSubmenu {
+                MD3KeyHint("→", "继续")
                 MD3KeyHint("←", "返回")
             }
-            Spacer()
+
+            Spacer(minLength: 4)
+
+            if !viewModel.isInSubmenu {
+                Button {
+                    if viewModel.copySourceAsBase64() {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            onDismiss()
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: viewModel.didCopyBase64Shortcut ? "checkmark.circle.fill" : "doc.on.doc")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(viewModel.didCopyBase64Shortcut ? "已复制 Base64" : "复制 Base64")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .fixedSize()
+                    }
+                    .foregroundStyle(viewModel.didCopyBase64Shortcut ? p.success : p.onSurfaceVariant)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(
+                        Capsule()
+                            .fill(viewModel.didCopyBase64Shortcut ? p.successContainer.opacity(0.8) : p.surfaceContainer)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("将选中文本编码为 Base64 并复制")
+
+                Button {
+                    viewModel.openTransformsForSource()
+                } label: {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: "curlybraces")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("其他编码")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .fixedSize()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 8.5, weight: .semibold))
+                    }
+                    .foregroundStyle(p.onSurfaceVariant)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(
+                        Capsule()
+                            .fill(p.surfaceContainer)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("展开 URL / Unicode / HTML / Hex / JSON / 时间戳 / Hash 等编解码 (→)")
+            }
+
             Button(action: onOpenSettings) {
                 Image(systemName: "gearshape")
                     .font(.system(size: 11.5))
                     .foregroundStyle(p.onSurfaceMuted)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("偏好设置")
         }
-        .padding(.horizontal, 16)
-        .frame(height: 30)
+        .padding(.horizontal, 14)
+        .frame(height: 34)
         .background(p.surfaceContainerLow)
     }
 }

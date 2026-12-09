@@ -33,7 +33,26 @@ public enum Base64Codec {
     /// Detects whether `raw` is valid Base64 encoding of readable UTF-8 text,
     /// avoiding false positives on ordinary words or numbers.
     public static func detectAndDecode(_ raw: String) -> Base64DetectionResult? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 4 else { return nil }
+
+        // Strip matching surrounding quotes (e.g., JSON/code literals like "SGVsbG8=")
+        if trimmed.count >= 6,
+           let first = trimmed.first,
+           let last = trimmed.last,
+           first == last,
+           (first == "\"" || first == "'" || first == "`") {
+            trimmed = String(trimmed.dropFirst().dropLast())
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        // Support Data URI text payloads like data:text/plain;base64,SGVsbG8=
+        if trimmed.lowercased().hasPrefix("data:"),
+           let range = trimmed.range(of: ";base64,", options: .caseInsensitive) {
+            trimmed = String(trimmed[range.upperBound...])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
         guard trimmed.count >= 4 else { return nil }
 
         // Strip internal line breaks allowed in MIME Base64, but reject spaces/tabs

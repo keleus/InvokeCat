@@ -50,6 +50,9 @@ final class InvokeCatCoreTests: XCTestCase {
         XCTAssertEqual(Base64Codec.detectAndDecode("eyJhIjoxfQ")?.decodedText, "{\"a\":1}")
         XCTAssertEqual(Base64Codec.encode("InvokeCat"), "SW52b2tlQ2F0")
         XCTAssertEqual(Base64Codec.detectAndDecode("SW52b2tlQ2F0")?.decodedText, "InvokeCat")
+        XCTAssertEqual(Base64Codec.detectAndDecode("\"SGVsbG8gV29ybGQ=\"")?.decodedText, "Hello World")
+        XCTAssertEqual(Base64Codec.detectAndDecode("'5L2g5aW9'")?.decodedText, "你好")
+        XCTAssertEqual(Base64Codec.detectAndDecode("data:text/plain;base64,SGVsbG8=")?.decodedText, "Hello")
     }
 
     func testBase64RejectPlainWordsAndNoise() {

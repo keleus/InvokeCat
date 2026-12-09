@@ -250,8 +250,10 @@ final class SelectionPopoverController {
                 }
                 return event
 
-            case 124: // Right Arrow -> Secondary menu / chain (only for decode rows)
+            case 124: // Right Arrow -> Secondary menu / chain (falls back to source transforms)
                 if self.viewModel.enterSubmenuForSelectedRow() {
+                    self.resizePanelForCurrentContent()
+                } else if !self.viewModel.isInSubmenu && self.viewModel.openTransformsForSource() {
                     self.resizePanelForCurrentContent()
                 }
                 return nil

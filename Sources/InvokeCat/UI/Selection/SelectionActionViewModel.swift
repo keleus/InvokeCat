@@ -76,6 +76,7 @@ final class SelectionActionViewModel: ObservableObject {
     @Published var selectedIndex: Int = 0
     @Published var submenuStack: [SubmenuPage] = []
     @Published var copiedRowID: SelectionRowID?
+    @Published var didCopyBase64Shortcut: Bool = false
     @Published var translationTriggered: Bool = false
 
     var onContentHeightMayHaveChanged: (() -> Void)?
@@ -124,6 +125,7 @@ final class SelectionActionViewModel: ObservableObject {
         cancelAll()
         sourceText = text
         copiedRowID = nil
+        didCopyBase64Shortcut = false
         selectedIndex = 0
         submenuStack = []
         activeTranslationState = .idle
@@ -292,37 +294,51 @@ final class SelectionActionViewModel: ObservableObject {
             }
         }
 
-        // 3. Encode / Secondary Menu rows ONLY when input is decoded or NOT a pure foreign-language translation
-        if hasAutoDecode || !translationTriggered {
-            let base64Input = autoDecodes.first(where: { $0.kind == .base64Decode })?.output ?? sourceText
-            let base64Value = Base64Codec.encode(base64Input)
-            let base64Title = autoDecodes.contains(where: { $0.kind == .base64Decode })
-                ? "复制为标准 Base64"
-                : "复制为 Base64"
-
+        // 3. Fallback preview row when input has neither auto-decode nor translation (so body is never empty)
+        if !hasAutoDecode && !translationTriggered {
+            let base64Value = Base64Codec.encode(sourceText)
             result.append(SelectionActionRow(
                 id: .copyAsBase64,
                 badge: "Base64",
-                title: base64Title,
+                title: "Base64 编码",
                 content: base64Value,
                 copyValue: base64Value,
                 allowsSubmenu: true,
                 submenuSourceLabel: "Base64 编码"
             ))
-
-            let moreCount = TextTransformCodec.secondaryMenuCandidates(for: sourceText).count
-            result.append(SelectionActionRow(
-                id: .openMoreTransforms,
-                badge: "更多",
-                title: "更多编解码与转换（\(moreCount)）",
-                content: "URL Encode / Decode · Unicode · HTML · Hex · JSON · 时间戳 · Hash",
-                opensSubmenu: true,
-                allowsSubmenu: true,
-                submenuSourceLabel: "选中原文"
-            ))
         }
 
         return result
+    }
+
+    /// Copies the selected source text encoded as standard Base64 (used by footer quick action).
+    @discardableResult
+    func copySourceAsBase64() -> Bool {
+        let input = autoDecodes.first(where: { $0.kind == .base64Decode })?.output ?? sourceText
+        guard !input.isEmpty else { return false }
+        let encoded = Base64Codec.encode(input)
+        ClipboardManager.shared.copyPlainText(encoded, recordInHistory: true)
+        copiedRowID = .copyAsBase64
+        didCopyBase64Shortcut = true
+        return true
+    }
+
+    /// Opens the secondary encoding/decoding submenu for the selected source text (used by footer quick action).
+    @discardableResult
+    func openTransformsForSource() -> Bool {
+        guard !sourceText.isEmpty else { return false }
+        let candidates = TextTransformCodec.secondaryMenuCandidates(for: sourceText)
+        guard !candidates.isEmpty else { return false }
+        copiedRowID = nil
+        didCopyBase64Shortcut = false
+        submenuStack.append(SubmenuPage(
+            sourceLabel: "选中原文",
+            inputText: sourceText,
+            candidates: candidates,
+            selectedIndex: 0
+        ))
+        onContentHeightMayHaveChanged?()
+        return true
     }
 
     func moveSelection(delta: Int) {
@@ -358,12 +374,14 @@ final class SelectionActionViewModel: ObservableObject {
         guard !candidates.isEmpty else { return false }
 
         copiedRowID = nil
+        didCopyBase64Shortcut = false
         submenuStack.append(SubmenuPage(
             sourceLabel: label,
             inputText: targetText,
             candidates: candidates,
             selectedIndex: 0
         ))
+        onContentHeightMayHaveChanged?()
         return true
     }
 
@@ -372,6 +390,8 @@ final class SelectionActionViewModel: ObservableObject {
         guard !submenuStack.isEmpty else { return false }
         submenuStack.removeLast()
         copiedRowID = nil
+        didCopyBase64Shortcut = false
+        onContentHeightMayHaveChanged?()
         return true
     }
 
