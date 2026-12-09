@@ -9,6 +9,7 @@ struct LauncherView: View {
     let onPasteSnippetItem: (SnippetItem, Bool) -> Void
     let onOpenSettings: () -> Void
     let onDismiss: () -> Void
+    let onFocusSearchFieldEnd: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var isSearchFocused: Bool
@@ -17,6 +18,9 @@ struct LauncherView: View {
         let p = MD3Palette(colorScheme)
         VStack(spacing: 0) {
             topSearchBar(p)
+            if viewModel.mode == .clipboard {
+                clipboardFilterBar(p)
+            }
             MD3Divider()
 
             Group {
@@ -143,7 +147,7 @@ struct LauncherView: View {
         case .search:
             return "搜索应用、常用词、大写、数字或解码…"
         case .clipboard:
-            return "搜索剪切板文本或图片 OCR 文字…"
+            return "搜索内容、OCR，或使用 app=、type=、pin= 组合筛选…"
         case .chineseNumeral:
             return "输入数字或金额（如 10、12345.67）…"
         case .snippets:
@@ -719,6 +723,150 @@ struct LauncherView: View {
 
     // MARK: - MD3 Split Clipboard View
 
+    private func clipboardFilterBar(_ p: MD3Palette) -> some View {
+        let parsed = viewModel.parsedClipboardQuery
+        let suggestions = viewModel.clipboardValueSuggestions()
+        let activeIncomplete = parsed.activeIncompleteFilter
+        let showingSuggestions = activeIncomplete != nil && !suggestions.isEmpty
+
+        let completedFilters: [ClipboardFilterToken] = parsed.filters.filter { token in
+            if showingSuggestions, let incomplete = activeIncomplete {
+                return token.range != incomplete.range
+            }
+            return true
+        }
+
+        return HStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    // Active GitLab-style filter chips
+                    ForEach(completedFilters) { token in
+                        clipboardActiveFilterChip(token, p: p)
+                    }
+
+                    if showingSuggestions, let incomplete = activeIncomplete {
+                        Text("\(incomplete.key.rawValue)\(incomplete.op.rawValue)")
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(p.primary)
+                            .padding(.leading, completedFilters.isEmpty ? 0 : 4)
+
+                        ForEach(suggestions) { suggestion in
+                            Button {
+                                viewModel.applyClipboardSuggestion(suggestion)
+                                onFocusSearchFieldEnd()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(suggestion.label)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(p.onSurface)
+                                    if let detail = suggestion.detail {
+                                        Text(detail)
+                                            .font(.system(size: 9.5, weight: .medium))
+                                            .foregroundStyle(p.onSurfaceMuted)
+                                    }
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(p.surfaceContainer, in: Capsule())
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(p.outlineVariant, lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    } else {
+                        if completedFilters.isEmpty {
+                            Image(systemName: "line.3.horizontal.decrease")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(p.onSurfaceMuted)
+                        }
+
+                        ForEach(ClipboardFilterKey.allCases, id: \.self) { key in
+                            Button {
+                                viewModel.insertClipboardFilterPrefix(key)
+                                onFocusSearchFieldEnd()
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Text(key.hintText)
+                                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                        .foregroundStyle(p.onSurfaceVariant)
+                                    Text(key.displayName)
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(p.onSurfaceMuted)
+                                }
+                                .padding(.horizontal, 7.5)
+                                .padding(.vertical, 3)
+                                .background(p.surfaceContainerLow, in: Capsule())
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(p.outlineVariant, lineWidth: 0.8)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .help("插入 \(key.hintText) 筛选条件（支持 != 排除，空格分隔多条件）")
+                        }
+                    }
+                }
+                .padding(.vertical, 1)
+            }
+
+            if !parsed.isEmpty {
+                Text("\(viewModel.filteredClipboardItems.count) 条")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(p.onSurfaceMuted)
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 8)
+    }
+
+    private func clipboardActiveFilterChip(_ token: ClipboardFilterToken, p: MD3Palette) -> some View {
+        let isNegated = token.op == .notEquals
+        return HStack(spacing: 0) {
+            Text(token.key.rawValue)
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(isNegated ? p.error : p.primary)
+                .padding(.leading, 8)
+                .padding(.trailing, 3)
+
+            Text(token.op.rawValue)
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .foregroundStyle(isNegated ? p.error.opacity(0.85) : p.onPrimaryContainer.opacity(0.75))
+                .padding(.trailing, 3)
+
+            Text(token.value)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(isNegated ? p.onSurface : p.onPrimaryContainer)
+                .lineLimit(1)
+
+            Button {
+                viewModel.removeClipboardFilter(token)
+                onFocusSearchFieldEnd()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(isNegated ? p.error.opacity(0.85) : p.onPrimaryContainer.opacity(0.75))
+                    .frame(width: 18, height: 18)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 2)
+            .padding(.trailing, 3)
+            .help("移除条件 \(token.rawToken)")
+        }
+        .padding(.vertical, 2)
+        .background(
+            Capsule()
+                .fill(isNegated ? p.error.opacity(0.14) : p.primaryContainer)
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(isNegated ? p.error.opacity(0.45) : Color.clear, lineWidth: 0.8)
+        )
+    }
+
     private func clipboardSplitBody(_ p: MD3Palette) -> some View {
         Group {
             if viewModel.filteredClipboardItems.isEmpty {
@@ -791,9 +939,7 @@ struct LauncherView: View {
                     }
 
                     HStack(spacing: 4) {
-                        if item.kind == .image, let w = item.imageWidth, let h = item.imageHeight {
-                            Text("\(w)×\(h)")
-                        } else if let app = item.sourceAppName, !app.isEmpty {
+                        if let app = item.sourceAppName, !app.isEmpty {
                             Text(app)
                         }
                         Text(relativeTimeString(from: item.createdAt))
@@ -969,32 +1115,6 @@ struct LauncherView: View {
                                             .font(.system(size: 11.5))
                                             .foregroundStyle(p.error)
                                     }
-                                }
-                            }
-
-                            if let ocr = item.ocrText?.trimmingCharacters(in: .whitespacesAndNewlines), !ocr.isEmpty {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    HStack {
-                                        Text("图片识别文字 (OCR)")
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .foregroundStyle(p.onSurfaceVariant)
-                                        Spacer()
-                                        Button("复制文字") {
-                                            ClipboardManager.shared.copyPlainText(ocr, recordInHistory: true)
-                                            viewModel.showToast("已复制 OCR 文字")
-                                        }
-                                        .buttonStyle(.plain)
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(p.primary)
-                                    }
-
-                                    Text(ocr)
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(p.onSurface)
-                                        .textSelection(.enabled)
-                                        .padding(10)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(p.surfaceContainerLow, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 }
                             }
 

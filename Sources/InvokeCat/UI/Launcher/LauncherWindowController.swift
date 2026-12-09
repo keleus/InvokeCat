@@ -63,7 +63,7 @@ final class LauncherWindowController {
         focusSearchField()
     }
 
-    private func focusSearchField() {
+    private func focusSearchField(moveCursorToEnd: Bool = false) {
         viewModel.requestSearchFocus()
         guard let panel else { return }
         DispatchQueue.main.async { [weak self, weak panel] in
@@ -71,6 +71,14 @@ final class LauncherWindowController {
             guard !(self.viewModel.mode == .snippets && self.viewModel.isEditingSnippet) else { return }
             if let field = Self.findFirstEditableTextField(in: panel.contentView) {
                 panel.makeFirstResponder(field)
+                if moveCursorToEnd {
+                    DispatchQueue.main.async {
+                        if let editor = field.currentEditor() {
+                            let length = (field.stringValue as NSString).length
+                            editor.selectedRange = NSRange(location: length, length: 0)
+                        }
+                    }
+                }
             }
         }
     }
@@ -135,6 +143,9 @@ final class LauncherWindowController {
             },
             onDismiss: { [weak self] in
                 self?.hide()
+            },
+            onFocusSearchFieldEnd: { [weak self] in
+                self?.focusSearchField(moveCursorToEnd: true)
             }
         )
 

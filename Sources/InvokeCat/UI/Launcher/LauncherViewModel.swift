@@ -36,6 +36,16 @@ enum LauncherResultItem: Identifiable, Equatable {
     }
 }
 
+struct ClipboardFilterSuggestion: Identifiable, Equatable {
+    let key: ClipboardFilterKey
+    let op: ClipboardFilterOperator
+    let value: String
+    let label: String
+    let detail: String?
+
+    var id: String { "\(key.rawValue)\(op.rawValue)\(value)" }
+}
+
 @MainActor
 final class LauncherViewModel: ObservableObject {
     @Published var mode: LauncherMode = .search
@@ -47,6 +57,7 @@ final class LauncherViewModel: ObservableObject {
     }
     @Published var searchResults: [LauncherResultItem] = []
     @Published var filteredClipboardItems: [ClipboardItem] = []
+    @Published var parsedClipboardQuery: ClipboardSearchQuery = ClipboardSearchQuery.parse("")
     @Published var filteredSnippets: [SnippetItem] = []
     @Published var numeralModeItems: [LauncherResultItem] = []
     @Published var imageTranslationStates: [UUID: TranslationEngineState] = [:]
@@ -388,10 +399,113 @@ final class LauncherViewModel: ObservableObject {
     }
 
     func recomputeClipboard() {
+        parsedClipboardQuery = ClipboardSearchQuery.parse(query)
         filteredClipboardItems = ClipboardManager.shared.search(query: query)
         if selectedIndex >= filteredClipboardItems.count {
             selectedIndex = max(0, filteredClipboardItems.count - 1)
         }
+    }
+
+    func clipboardValueSuggestions() -> [ClipboardFilterSuggestion] {
+        guard let active = parsedClipboardQuery.activeIncompleteFilter else { return [] }
+        let partial = active.partialValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        switch active.key {
+        case .app:
+            return ClipboardManager.shared.distinctSourceApps()
+                .filter { entry in
+                    partial.isEmpty || ClipboardSearchQuery.matchesAppName(partial, appName: entry.name, bundleID: entry.bundleID)
+                }
+                .prefix(8)
+                .map { entry in
+                    ClipboardFilterSuggestion(
+                        key: .app,
+                        op: active.op,
+                        value: entry.name,
+                        label: entry.name,
+                        detail: "\(entry.count)"
+                    )
+                }
+
+        case .type:
+            let options: [(value: String, label: String, aliases: [String])] = [
+                ("image", "图片", ["image", "img", "图片", "图"]),
+                ("text", "文本", ["text", "txt", "文本", "文字"]),
+                ("file", "文件", ["file", "文件"])
+            ]
+            return options
+                .filter { opt in
+                    partial.isEmpty || opt.aliases.contains(where: { $0.contains(partial) })
+                }
+                .map { opt in
+                    ClipboardFilterSuggestion(
+                        key: .type,
+                        op: active.op,
+                        value: opt.value,
+                        label: "\(opt.value) · \(opt.label)",
+                        detail: nil
+                    )
+                }
+
+        case .pin:
+            let options: [(value: String, label: String, aliases: [String])] = [
+                ("true", "已置顶", ["true", "yes", "1", "是", "置顶"]),
+                ("false", "未置顶", ["false", "no", "0", "否"])
+            ]
+            return options
+                .filter { opt in
+                    partial.isEmpty || opt.aliases.contains(where: { $0.contains(partial) })
+                }
+                .map { opt in
+                    ClipboardFilterSuggestion(
+                        key: .pin,
+                        op: active.op,
+                        value: opt.value,
+                        label: "\(opt.value) · \(opt.label)",
+                        detail: nil
+                    )
+                }
+
+        case .time:
+            let options: [(value: String, label: String, aliases: [String])] = [
+                ("today", "今天", ["today", "今天", "今日"]),
+                ("yesterday", "昨天", ["yesterday", "昨天", "昨日"]),
+                ("7d", "近 7 天", ["7d", "week", "本周", "7天"]),
+                ("30d", "近 30 天", ["30d", "month", "本月", "30天"])
+            ]
+            return options
+                .filter { opt in
+                    partial.isEmpty || opt.aliases.contains(where: { $0.contains(partial) })
+                }
+                .map { opt in
+                    ClipboardFilterSuggestion(
+                        key: .time,
+                        op: active.op,
+                        value: opt.value,
+                        label: "\(opt.value) · \(opt.label)",
+                        detail: nil
+                    )
+                }
+
+        case .ocr:
+            return []
+        }
+    }
+
+    func removeClipboardFilter(_ token: ClipboardFilterToken) {
+        query = parsedClipboardQuery.removingFilter(token)
+    }
+
+    func applyClipboardSuggestion(_ suggestion: ClipboardFilterSuggestion) {
+        query = parsedClipboardQuery.applyingSuggestion(
+            key: suggestion.key,
+            op: suggestion.op,
+            value: suggestion.value
+        )
+    }
+
+    func insertClipboardFilterPrefix(_ key: ClipboardFilterKey) {
+        query = parsedClipboardQuery.insertingFilterPrefix(key)
     }
 
     func recomputeSnippets() {

@@ -58,15 +58,37 @@ final class ClipboardManager: ObservableObject {
     }
 
     func search(query: String) -> [ClipboardItem] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let sorted = sortedItems()
-        guard !trimmed.isEmpty else { return sorted }
+        let parsed = ClipboardSearchQuery.parse(query)
+        return parsed.filter(sorted)
+    }
 
-        let lowered = trimmed.lowercased()
-        return sorted.filter { item in
-            item.searchableText.lowercased().contains(lowered)
-            || (item.sourceAppName?.lowercased().contains(lowered) ?? false)
+    func distinctSourceApps() -> [(name: String, bundleID: String?, count: Int)] {
+        var stats: [String: (name: String, bundleID: String?, count: Int, latest: Date)] = [:]
+        for item in items {
+            guard let name = item.sourceAppName?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !name.isEmpty else { continue }
+            let key = name.lowercased()
+            if var existing = stats[key] {
+                existing.count += 1
+                if item.createdAt > existing.latest {
+                    existing.latest = item.createdAt
+                    existing.name = name
+                    if existing.bundleID == nil {
+                        existing.bundleID = item.sourceAppBundleID
+                    }
+                }
+                stats[key] = existing
+            } else {
+                stats[key] = (name: name, bundleID: item.sourceAppBundleID, count: 1, latest: item.createdAt)
+            }
         }
+        return stats.values
+            .sorted { lhs, rhs in
+                if lhs.count != rhs.count { return lhs.count > rhs.count }
+                return lhs.latest > rhs.latest
+            }
+            .map { (name: $0.name, bundleID: $0.bundleID, count: $0.count) }
     }
 
     func imageURL(for item: ClipboardItem) -> URL? {

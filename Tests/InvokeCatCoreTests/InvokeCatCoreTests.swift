@@ -243,10 +243,127 @@ final class InvokeCatCoreTests: XCTestCase {
             imageWidth: 800,
             imageHeight: 600,
             ocrText: "发票金额 壹拾元整",
+            sourceAppName: "WeChat",
             contentHash: "abc"
         )
         XCTAssertTrue(item.searchableText.contains("发票金额"))
-        XCTAssertEqual(item.previewTitle, "发票金额 壹拾元整")
+        XCTAssertFalse(item.searchableText.contains("WeChat"))
+        XCTAssertFalse(item.searchableText.contains("image"))
+        // OCR content is hidden from previewTitle and used for search only
+        XCTAssertEqual(item.previewTitle, "图片 (800 × 600)")
+    }
+
+    func testClipboardSearchDefaultAndSyntaxCombinations() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 9, hour: 13, minute: 0))!
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: now)!
+        let tenDaysAgo = calendar.date(byAdding: .day, value: -10, to: now)!
+
+        let chromeText = ClipboardItem(
+            kind: .text,
+            text: "Swift async await example?page=1",
+            sourceAppName: "Google Chrome",
+            sourceAppBundleID: "com.google.Chrome",
+            createdAt: now,
+            isPinned: false,
+            contentHash: "h1"
+        )
+        let wechatImage = ClipboardItem(
+            kind: .image,
+            imageFilename: "receipt.png",
+            imageWidth: 1200,
+            imageHeight: 800,
+            ocrText: "增值税电子发票 金额 壹拾元整",
+            sourceAppName: "微信",
+            sourceAppBundleID: "com.tencent.xinWeChat",
+            createdAt: now,
+            isPinned: true,
+            contentHash: "h2"
+        )
+        let vscodeText = ClipboardItem(
+            kind: .text,
+            text: "发票导出脚本 app=Chrome",
+            sourceAppName: "Visual Studio Code",
+            sourceAppBundleID: "com.microsoft.VSCode",
+            createdAt: yesterday,
+            isPinned: false,
+            contentHash: "h3"
+        )
+        let finderFile = ClipboardItem(
+            kind: .file,
+            filePaths: ["/Users/demo/Documents/report-2026.pdf"],
+            sourceAppName: "Finder",
+            sourceAppBundleID: "com.apple.finder",
+            createdAt: tenDaysAgo,
+            isPinned: true,
+            contentHash: "h4"
+        )
+
+        let all = [chromeText, wechatImage, vscodeText, finderFile]
+
+        // 1. Default search ONLY matches content & OCR, NOT sourceAppName
+        XCTAssertEqual(ClipboardSearchQuery.parse("Chrome").filter(all, now: now, calendar: calendar), [vscodeText])
+        XCTAssertTrue(ClipboardSearchQuery.parse("Finder").filter(all, now: now, calendar: calendar).isEmpty)
+        XCTAssertTrue(ClipboardSearchQuery.parse("微信").filter(all, now: now, calendar: calendar).isEmpty)
+
+        // 2. Default search matches content + OCR with space-separated AND conditions
+        XCTAssertEqual(ClipboardSearchQuery.parse("swift async").filter(all, now: now, calendar: calendar), [chromeText])
+        XCTAssertEqual(ClipboardSearchQuery.parse("发票 壹拾").filter(all, now: now, calendar: calendar), [wechatImage])
+        XCTAssertEqual(ClipboardSearchQuery.parse("发票").filter(all, now: now, calendar: calendar), [wechatImage, vscodeText])
+        XCTAssertEqual(ClipboardSearchQuery.parse("report-2026").filter(all, now: now, calendar: calendar), [finderFile])
+
+        // 3. Unknown key=value stays a literal content keyword; quoted filter stays literal
+        XCTAssertEqual(ClipboardSearchQuery.parse("page=1").filter(all, now: now, calendar: calendar), [chromeText])
+        XCTAssertEqual(ClipboardSearchQuery.parse("\"app=Chrome\"").filter(all, now: now, calendar: calendar), [vscodeText])
+
+        // 4. app= filter supports substring, quotes, pinyin, bundle ID, acronym, and != negation
+        XCTAssertEqual(ClipboardSearchQuery.parse("app=Chrome").filter(all, now: now, calendar: calendar), [chromeText])
+        XCTAssertEqual(ClipboardSearchQuery.parse("app=\"Google Chrome\"").filter(all, now: now, calendar: calendar), [chromeText])
+        XCTAssertEqual(ClipboardSearchQuery.parse("app=wx").filter(all, now: now, calendar: calendar), [wechatImage])
+        XCTAssertEqual(ClipboardSearchQuery.parse("app=wechat").filter(all, now: now, calendar: calendar), [wechatImage])
+        XCTAssertEqual(ClipboardSearchQuery.parse("app＝微信").filter(all, now: now, calendar: calendar), [wechatImage])
+        XCTAssertEqual(ClipboardSearchQuery.parse("app=vsc").filter(all, now: now, calendar: calendar), [vscodeText])
+        XCTAssertEqual(
+            ClipboardSearchQuery.parse("app!=Chrome").filter(all, now: now, calendar: calendar),
+            [wechatImage, vscodeText, finderFile]
+        )
+
+        // 5. type=, pin=, ocr=, time= filters
+        XCTAssertEqual(ClipboardSearchQuery.parse("type=image").filter(all, now: now, calendar: calendar), [wechatImage])
+        XCTAssertEqual(ClipboardSearchQuery.parse("type=图片").filter(all, now: now, calendar: calendar), [wechatImage])
+        XCTAssertEqual(ClipboardSearchQuery.parse("type=file").filter(all, now: now, calendar: calendar), [finderFile])
+        XCTAssertEqual(ClipboardSearchQuery.parse("pin=true").filter(all, now: now, calendar: calendar), [wechatImage, finderFile])
+        XCTAssertEqual(ClipboardSearchQuery.parse("ocr=发票").filter(all, now: now, calendar: calendar), [wechatImage])
+        XCTAssertEqual(ClipboardSearchQuery.parse("time=today").filter(all, now: now, calendar: calendar), [chromeText, wechatImage])
+        XCTAssertEqual(ClipboardSearchQuery.parse("time=yesterday").filter(all, now: now, calendar: calendar), [vscodeText])
+        XCTAssertEqual(ClipboardSearchQuery.parse("time=7d").filter(all, now: now, calendar: calendar), [chromeText, wechatImage, vscodeText])
+        XCTAssertEqual(ClipboardSearchQuery.parse("time=2026-12-08").filter(all, now: now, calendar: calendar), [vscodeText])
+
+        // 6. Combined multi-condition search
+        XCTAssertEqual(
+            ClipboardSearchQuery.parse("app=微信 type=image pin=true 发票 壹拾").filter(all, now: now, calendar: calendar),
+            [wechatImage]
+        )
+        XCTAssertTrue(
+            ClipboardSearchQuery.parse("app=Chrome type=image").filter(all, now: now, calendar: calendar).isEmpty
+        )
+
+        // 7. Incomplete trailing filter (e.g. "app=") does not wipe out results while typing
+        let incomplete = ClipboardSearchQuery.parse("app=")
+        XCTAssertEqual(incomplete.activeIncompleteFilter?.key, .app)
+        XCTAssertEqual(incomplete.activeIncompleteFilter?.partialValue, "")
+        XCTAssertEqual(incomplete.filter(all, now: now, calendar: calendar), all)
+
+        // 8. Chip bar helpers: suggestion apply, prefix insert, filter removal
+        let applied = incomplete.applyingSuggestion(key: .app, value: "Google Chrome")
+        XCTAssertEqual(applied, "app=\"Google Chrome\" ")
+
+        let parsedCombined = ClipboardSearchQuery.parse("app=\"Google Chrome\" type=text swift")
+        XCTAssertEqual(parsedCombined.filters.count, 2)
+        XCTAssertEqual(parsedCombined.removingFilter(parsedCombined.filters[0]), "type=text swift")
+        XCTAssertEqual(ClipboardSearchQuery.parse("app=").insertingFilterPrefix(.app), "app=")
+        XCTAssertEqual(ClipboardSearchQuery.parse("swift").insertingFilterPrefix(.app), "swift app=")
     }
 
     func testBilibiliTranslatePromptAndThinkStripping() {

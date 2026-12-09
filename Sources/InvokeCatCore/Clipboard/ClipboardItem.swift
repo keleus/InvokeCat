@@ -60,10 +60,6 @@ public struct ClipboardItem: Identifiable, Codable, Equatable, Sendable {
                 .replacingOccurrences(of: "\r", with: "")
             return singleLine.isEmpty ? "(空白文本)" : String(singleLine.prefix(120))
         case .image:
-            if let ocr = ocrText?.trimmingCharacters(in: .whitespacesAndNewlines), !ocr.isEmpty {
-                let single = ocr.replacingOccurrences(of: "\n", with: " ")
-                return String(single.prefix(80))
-            }
             if let w = imageWidth, let h = imageHeight {
                 return "图片 (\(w) × \(h))"
             }
@@ -82,9 +78,9 @@ public struct ClipboardItem: Identifiable, Codable, Equatable, Sendable {
         case .text:
             return text ?? ""
         case .image:
-            return "image 图片 \(ocrText ?? "") \(sourceAppName ?? "")"
+            return ocrText ?? ""
         case .file:
-            return (filePaths ?? []).joined(separator: " ")
+            return (filePaths ?? []).joined(separator: "\n")
         }
     }
 }
