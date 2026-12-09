@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case general
     case inputSource
+    case cleanMode
     case snippets
     case selection
     case translation
@@ -19,6 +20,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .general: return "通用"
         case .inputSource: return "输入法"
+        case .cleanMode: return "清洁模式"
         case .snippets: return "常用词"
         case .selection: return "划词"
         case .translation: return "翻译渠道"
@@ -30,7 +32,8 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     var subtitle: String {
         switch self {
         case .general: return "全局快捷键、默认语言与辅助功能权限"
-        case .inputSource: return "按应用自动切换输入法，并支持全屏清洁模式锁键盘"
+        case .inputSource: return "按应用自动切换输入法，并可指定其他应用的默认输入法"
+        case .cleanMode: return "全屏黑屏并锁定键盘与媒体键，方便擦拭键盘与屏幕"
         case .snippets: return "本地 AES-256-GCM 加密存储银行卡、API Key 与备忘，主启动器可直接搜索"
         case .selection: return "触发方式（悬停 / 点击 / 鼠标长按 / 快捷键）与按应用禁用"
         case .translation: return "管理内置词典、Bilibili、Google 与自定义多大模型渠道"
@@ -43,6 +46,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .general: return "gearshape"
         case .inputSource: return "keyboard"
+        case .cleanMode: return "sparkles"
         case .snippets: return "lock.shield"
         case .selection: return "cursorarrow.click.2"
         case .translation: return "character.book.closed"
@@ -55,6 +59,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .general: return "gearshape.fill"
         case .inputSource: return "keyboard.fill"
+        case .cleanMode: return "sparkles"
         case .snippets: return "lock.shield.fill"
         case .selection: return "cursorarrow.click.2"
         case .translation: return "character.book.closed.fill"
@@ -89,6 +94,12 @@ struct SettingsView: View {
     @State private var newSnippetContent = ""
     @State private var newSnippetSensitive = true
     @State private var revealedSettingsSnippetIDs: Set<UUID> = []
+    @State private var editingSettingsSnippetID: UUID?
+    @State private var editSnippetTitle = ""
+    @State private var editSnippetKeyword = ""
+    @State private var editSnippetContent = ""
+    @State private var editSnippetSensitive = true
+    @State private var editSnippetPinned = false
 
     // Cloud Sync editor state
     @State private var syncPassphraseInput = ""
@@ -273,6 +284,8 @@ struct SettingsView: View {
                         generalContent(p)
                     case .inputSource:
                         inputSourceContent(p)
+                    case .cleanMode:
+                        cleanModeContent(p)
                     case .snippets:
                         snippetsContent(p)
                     case .selection:
@@ -397,7 +410,7 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Input Source & Clean Mode Content
+    // MARK: - Input Source Content
 
     private var inputSourceEnabledBinding: Binding<Bool> {
         Binding(
@@ -577,24 +590,30 @@ struct SettingsView: View {
                     }
                 }
             }
+        }
+    }
 
-            MD3SettingsCard(title: "清洁模式", p: p) {
+    // MARK: - Clean Mode Content
+
+    private func cleanModeContent(_ p: MD3Palette) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            MD3SettingsCard(title: "快速进入", p: p) {
                 HStack(spacing: 12) {
                     ZStack {
                         Circle()
                             .fill(p.primaryContainer)
-                            .frame(width: 34, height: 34)
+                            .frame(width: 38, height: 38)
                         Image(systemName: "sparkles")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(p.onPrimaryContainer)
                     }
 
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 3) {
                         Text("锁定键盘与媒体键，并全屏黑屏")
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(p.onSurface)
-                        Text("方便擦拭键盘与屏幕。移动鼠标即可显示“退出清洁模式”按钮；也可从菜单栏或启动器搜索“清洁模式”进入。")
-                            .font(.system(size: 11))
+                        Text("方便安心擦拭键盘与屏幕，不会误触任何按键；移动鼠标即可显示“退出清洁模式”按钮。")
+                            .font(.system(size: 11.5))
                             .foregroundStyle(p.onSurfaceMuted)
                     }
 
@@ -604,6 +623,58 @@ struct SettingsView: View {
                         CleanModeController.shared.enter()
                     }
                     .buttonStyle(MD3FilledButtonStyle())
+                }
+            }
+
+            MD3SettingsCard(title: "快捷入口", p: p) {
+                MD3SettingsRow(
+                    title: "顶部菜单栏",
+                    subtitle: "点击菜单栏 InvokeCat 图标，选择独立的“清洁模式（锁屏与键盘）”菜单项",
+                    p: p
+                ) {
+                    MD3ChipBadge(text: "菜单栏")
+                }
+
+                MD3Divider()
+
+                MD3SettingsRow(
+                    title: "主启动器搜索",
+                    subtitle: "呼出启动器后输入“清洁模式”、“qj”或“clean”，按回车直接进入",
+                    p: p
+                ) {
+                    MD3ChipBadge(text: store.data.launcherHotKey.displayString)
+                }
+            }
+
+            MD3SettingsCard(title: "权限与退出说明", p: p) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(isAXTrusted ? p.successContainer : p.surfaceContainer)
+                            .frame(width: 34, height: 34)
+                        Image(systemName: isAXTrusted ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
+                            .font(.system(size: 14))
+                            .foregroundStyle(isAXTrusted ? p.success : p.warning)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(isAXTrusted ? "辅助功能权限已就绪，可正常锁定键盘" : "需要辅助功能权限以锁定键盘输入")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(p.onSurface)
+                        Text("进入清洁模式后会拦截全部键盘、快捷键与多媒体键输入；移动鼠标后点击浮现的“退出清洁模式”按钮即可恢复。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.onSurfaceMuted)
+                    }
+
+                    Spacer()
+
+                    if !isAXTrusted {
+                        Button("前往授权") {
+                            AccessibilityHelper.requestPermissionPrompt()
+                            AccessibilityHelper.openAccessibilitySettings()
+                        }
+                        .buttonStyle(MD3FilledButtonStyle())
+                    }
                 }
             }
         }
@@ -700,78 +771,206 @@ struct SettingsView: View {
         }
     }
 
+    private func startEditingSettingsSnippet(_ item: SnippetItem) {
+        editingSettingsSnippetID = item.id
+        editSnippetTitle = item.title
+        editSnippetKeyword = item.keyword
+        editSnippetContent = item.content
+        editSnippetSensitive = item.isSensitive
+        editSnippetPinned = item.isPinned
+    }
+
+    private func saveEditingSettingsSnippet(_ original: SnippetItem) {
+        let trimmed = editSnippetContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var updated = original
+        updated.title = editSnippetTitle
+        updated.keyword = editSnippetKeyword
+        updated.content = editSnippetContent
+        updated.isSensitive = editSnippetSensitive
+        updated.isPinned = editSnippetPinned
+        snippetStore.update(updated)
+        if editSnippetSensitive {
+            revealedSettingsSnippetIDs.remove(original.id)
+        }
+        editingSettingsSnippetID = nil
+    }
+
+    @ViewBuilder
     private func settingsSnippetRow(item: SnippetItem, p: MD3Palette) -> some View {
-        let revealed = !item.isSensitive || revealedSettingsSnippetIDs.contains(item.id)
-        return HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2.5) {
-                HStack(spacing: 6) {
-                    if item.isPinned {
-                        Image(systemName: "pin.fill")
-                            .font(.system(size: 9))
-                            .foregroundStyle(p.primary)
-                    }
-                    Text(item.displayTitle)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(p.onSurface)
-                    if !item.keyword.isEmpty {
-                        MD3ChipBadge(text: item.keyword)
-                    }
+        if editingSettingsSnippetID == item.id {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Text("编辑常用词")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(p.primary)
+                    Spacer()
+                    Toggle("遮罩隐藏", isOn: $editSnippetSensitive)
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .tint(p.primary)
+                    Toggle("置顶", isOn: $editSnippetPinned)
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .tint(p.primary)
                 }
-                Text(revealed ? item.singleLineContent : item.maskedPreview)
-                    .font(.system(size: 11, design: item.isSensitive ? .monospaced : .default))
-                    .foregroundStyle(p.onSurfaceMuted)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
 
-            Spacer(minLength: 6)
+                HStack(spacing: 8) {
+                    TextField("标题（如：招行储蓄卡 / OpenAI API Key）", text: $editSnippetTitle)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background(p.surfaceContainer, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-            if item.isSensitive {
-                Button {
-                    if revealedSettingsSnippetIDs.contains(item.id) {
-                        revealedSettingsSnippetIDs.remove(item.id)
-                    } else {
-                        revealedSettingsSnippetIDs.insert(item.id)
+                    TextField("标签（可选）", text: $editSnippetKeyword)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12, design: .monospaced))
+                        .padding(.horizontal, 10)
+                        .frame(width: 110, height: 30)
+                        .background(p.surfaceContainer, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
+                TextEditor(text: $editSnippetContent)
+                    .font(.system(size: 12, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .frame(height: 76)
+                    .padding(8)
+                    .background(p.surfaceContainer, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("取消") {
+                        editingSettingsSnippetID = nil
                     }
+                    .buttonStyle(MD3OutlinedButtonStyle())
+
+                    Button("保存修改") {
+                        saveEditingSettingsSnippet(item)
+                    }
+                    .buttonStyle(MD3FilledButtonStyle())
+                    .disabled(editSnippetContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .padding(12)
+            .background(p.surfaceContainerLow, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(p.primary.opacity(0.35), lineWidth: 1)
+            )
+        } else {
+            let revealed = !item.isSensitive || revealedSettingsSnippetIDs.contains(item.id)
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2.5) {
+                    HStack(spacing: 6) {
+                        if item.isPinned {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 9))
+                                .foregroundStyle(p.primary)
+                        }
+                        Text(item.displayTitle)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(p.onSurface)
+                            .lineLimit(1)
+                        if !item.keyword.isEmpty {
+                            MD3ChipBadge(text: item.keyword)
+                        }
+                        Button {
+                            snippetStore.toggleSensitive(item)
+                            if !item.isSensitive {
+                                revealedSettingsSnippetIDs.remove(item.id)
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: item.isSensitive ? "eye.slash" : "eye")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                Text(item.isSensitive ? "已遮罩" : "明文")
+                                    .font(.system(size: 10, weight: .medium))
+                            }
+                            .foregroundStyle(item.isSensitive ? p.onPrimaryContainer : p.onSurfaceVariant)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(
+                                item.isSensitive ? p.primaryContainer : p.surfaceContainer,
+                                in: Capsule()
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help(item.isSensitive ? "点击取消遮罩（改为明文显示）" : "点击开启遮罩隐藏")
+                    }
+                    Text(revealed ? item.singleLineContent : item.maskedPreview)
+                        .font(.system(size: 11, design: item.isSensitive ? .monospaced : .default))
+                        .foregroundStyle(p.onSurfaceMuted)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
+                Spacer(minLength: 6)
+
+                if item.isSensitive {
+                    Button {
+                        if revealedSettingsSnippetIDs.contains(item.id) {
+                            revealedSettingsSnippetIDs.remove(item.id)
+                        } else {
+                            revealedSettingsSnippetIDs.insert(item.id)
+                        }
+                    } label: {
+                        Image(systemName: revealed ? "eye.slash" : "eye")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(p.onSurfaceVariant)
+                            .frame(width: 24, height: 24)
+                    }
+                    .buttonStyle(.plain)
+                    .help(revealed ? "隐藏明文" : "临时查看明文")
+                }
+
+                Button {
+                    startEditingSettingsSnippet(item)
                 } label: {
-                    Image(systemName: revealed ? "eye.slash" : "eye")
+                    Image(systemName: "pencil")
                         .font(.system(size: 11.5))
                         .foregroundStyle(p.onSurfaceVariant)
                         .frame(width: 24, height: 24)
                 }
                 .buttonStyle(.plain)
-            }
+                .help("编辑常用词")
 
-            Button {
-                ClipboardManager.shared.copyConcealedText(item.content, autoClearAfter: 15)
-            } label: {
-                Image(systemName: "doc.on.doc")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(p.onSurfaceVariant)
-                    .frame(width: 24, height: 24)
-            }
-            .buttonStyle(.plain)
-            .help("安全复制（不留剪切板记录）")
+                Button {
+                    ClipboardManager.shared.copyConcealedText(item.content, autoClearAfter: 15)
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.onSurfaceVariant)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .help("安全复制（不留剪切板记录）")
 
-            Button {
-                snippetStore.togglePin(item)
-            } label: {
-                Image(systemName: item.isPinned ? "pin.slash" : "pin")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(item.isPinned ? p.primary : p.onSurfaceVariant)
-                    .frame(width: 24, height: 24)
-            }
-            .buttonStyle(.plain)
+                Button {
+                    snippetStore.togglePin(item)
+                } label: {
+                    Image(systemName: item.isPinned ? "pin.slash" : "pin")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(item.isPinned ? p.primary : p.onSurfaceVariant)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .help(item.isPinned ? "取消置顶" : "置顶")
 
-            Button(role: .destructive) {
-                snippetStore.delete(item)
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(p.onSurfaceMuted)
-                    .frame(width: 24, height: 24)
+                Button(role: .destructive) {
+                    if editingSettingsSnippetID == item.id {
+                        editingSettingsSnippetID = nil
+                    }
+                    snippetStore.delete(item)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.onSurfaceMuted)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .help("删除")
             }
-            .buttonStyle(.plain)
         }
     }
 

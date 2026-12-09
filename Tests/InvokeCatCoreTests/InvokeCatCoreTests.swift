@@ -417,6 +417,50 @@ final class InvokeCatCoreTests: XCTestCase {
         XCTAssertTrue(storeOtherDevice.items.isEmpty)
     }
 
+    func testSnippetReEditAndToggleSensitivePersistence() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("invokecat-snippet-edit-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let vaultURL = tmpDir.appendingPathComponent("snippets.vault")
+        let saltURL = tmpDir.appendingPathComponent("vault.salt")
+        let store = SnippetStore(vaultURL: vaultURL, saltURL: saltURL, deviceSecretOverride: "device-edit:user")
+
+        var changeCallbacks = 0
+        store.onLocalSnippetsChanged = { changeCallbacks += 1 }
+
+        let added = store.add(title: "旧标题", keyword: "old", content: "secret-value-1234", isSensitive: true, isPinned: false)
+        XCTAssertEqual(added.maskedPreview, "sec••••••••1234")
+        XCTAssertEqual(changeCallbacks, 1)
+
+        // Toggle masking off -> plaintext preview & sync callback fires
+        store.toggleSensitive(added)
+        XCTAssertEqual(store.items.first?.isSensitive, false)
+        XCTAssertEqual(store.items.first?.maskedPreview, "secret-value-1234")
+        XCTAssertEqual(changeCallbacks, 2)
+
+        // Re-edit title, keyword, content, masking & pin state
+        var edited = store.items[0]
+        edited.title = "新标题"
+        edited.keyword = "newkw"
+        edited.content = "updated-secret-9999"
+        edited.isSensitive = true
+        edited.isPinned = true
+        store.update(edited)
+        XCTAssertEqual(changeCallbacks, 3)
+
+        // Reload from encrypted vault and verify all changes persisted
+        let reloaded = SnippetStore(vaultURL: vaultURL, saltURL: saltURL, deviceSecretOverride: "device-edit:user")
+        XCTAssertEqual(reloaded.items.count, 1)
+        let loaded = try XCTUnwrap(reloaded.items.first)
+        XCTAssertEqual(loaded.title, "新标题")
+        XCTAssertEqual(loaded.keyword, "newkw")
+        XCTAssertEqual(loaded.content, "updated-secret-9999")
+        XCTAssertEqual(loaded.isSensitive, true)
+        XCTAssertEqual(loaded.isPinned, true)
+        XCTAssertEqual(loaded.maskedPreview, "upd••••••••9999")
+    }
+
     func testTranslationChannelPriorityOrder() {
         var settings = AppSettingsData()
         // Default #1 priority is Bilibili

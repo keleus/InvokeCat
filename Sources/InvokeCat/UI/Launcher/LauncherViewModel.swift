@@ -553,6 +553,13 @@ final class LauncherViewModel: ObservableObject {
             existing.isSensitive = draftSnippetSensitive
             existing.isPinned = draftSnippetPinned
             SnippetStore.shared.update(existing)
+            if draftSnippetSensitive {
+                revealedSnippetIDs.remove(editID)
+            }
+            recomputeSnippets()
+            if let idx = filteredSnippets.firstIndex(where: { $0.id == editID }) {
+                selectedIndex = idx
+            }
             showToast("已加密更新")
         } else {
             let added = SnippetStore.shared.add(
@@ -570,6 +577,15 @@ final class LauncherViewModel: ObservableObject {
         }
         isEditingSnippet = false
         return true
+    }
+
+    func toggleSnippetSensitive(_ item: SnippetItem) {
+        let willMask = !item.isSensitive
+        SnippetStore.shared.toggleSensitive(item)
+        if willMask {
+            revealedSnippetIDs.remove(item.id)
+        }
+        showToast(willMask ? "已开启遮罩隐藏" : "已改为明文显示")
     }
 
     func cancelEditingSnippet() {
@@ -732,6 +748,7 @@ final class LauncherViewModel: ObservableObject {
 
         let generalKeywords = ["settings", "setting", "preferences", "pref", "config", "hotkey", "shortcut", "设置", "偏好设置", "快捷键", "热键", "shezhi", "sz", "kuaijiejian", "kjj"]
         let inputSourceKeywords = ["输入法", "默认输入法", "切换输入法", "ime", "input", "inputsource", "inputprimary", "srf", "shurufa"]
+        let cleanModeKeywords = ["清洁模式设置", "清洁设置", "清洁模式", "cleanmode", "cleanmodesettings", "cleansettings"]
         let selectionKeywords = ["划词", "selection", "huaci", "hc"]
         let translationKeywords = ["翻译", "大模型", "llm", "translate", "api", "openai", "deepseek", "fanyi", "fy"]
         let syncKeywords = ["云同步", "同步", "icloud", "sync", "cloudsync", "yuntongbu", "ytb", "tb"]
@@ -744,11 +761,19 @@ final class LauncherViewModel: ObservableObject {
             )
         }
 
+        if cleanModeKeywords.contains(where: { $0.contains(lower) || lower.contains($0) }) {
+            return .openSettings(
+                tab: .cleanMode,
+                title: "InvokeCat 清洁模式设置",
+                subtitle: "独立清洁模式入口、权限状态与退出说明"
+            )
+        }
+
         if inputSourceKeywords.contains(where: { $0.contains(lower) || lower.contains($0) }) {
             return .openSettings(
                 tab: .inputSource,
-                title: "InvokeCat 输入法与清洁模式设置",
-                subtitle: "配置按应用自动切换输入法规则、默认输入法与清洁模式"
+                title: "InvokeCat 输入法设置",
+                subtitle: "配置按应用自动切换输入法规则与默认输入法"
             )
         }
         if selectionKeywords.contains(where: { $0.contains(lower) || lower.contains($0) }) {

@@ -560,6 +560,26 @@ struct LauncherView: View {
                                 MD3ChipBadge(text: item.keyword, highlighted: true)
                             }
                             Spacer()
+                            Button {
+                                viewModel.toggleSnippetSensitive(item)
+                            } label: {
+                                HStack(spacing: 3.5) {
+                                    Image(systemName: item.isSensitive ? "eye.slash" : "eye")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                    Text(item.isSensitive ? "已遮罩" : "明文")
+                                        .font(.system(size: 10.5, weight: .medium))
+                                }
+                                .foregroundStyle(item.isSensitive ? p.onPrimaryContainer : p.onSurfaceVariant)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(
+                                    item.isSensitive ? p.primaryContainer : p.surfaceContainer,
+                                    in: Capsule()
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .help(item.isSensitive ? "点击取消遮罩（改为明文显示）" : "点击开启遮罩隐藏")
+
                             if item.isSensitive {
                                 Button {
                                     if viewModel.revealedSnippetIDs.contains(item.id) {

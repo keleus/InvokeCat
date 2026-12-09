@@ -232,6 +232,14 @@ public final class SnippetStore: ObservableObject {
         onLocalSnippetsChanged?()
     }
 
+    public func toggleSensitive(_ item: SnippetItem) {
+        guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
+        items[idx].isSensitive.toggle()
+        items[idx].updatedAt = Date()
+        save()
+        onLocalSnippetsChanged?()
+    }
+
     public func recordUsage(_ item: SnippetItem) {
         guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
         items[idx].useCount += 1

@@ -275,6 +275,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(rulesParent)
         }
 
+        menu.addItem(.separator())
+
+        // Clean mode standalone entry
         let cleanItem = ClosureMenuItem("清洁模式（锁屏与键盘）") {
             DispatchQueue.main.async {
                 CleanModeController.shared.enter()
