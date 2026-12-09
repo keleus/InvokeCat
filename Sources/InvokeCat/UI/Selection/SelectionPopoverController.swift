@@ -5,10 +5,52 @@ import SwiftUI
 final class FloatingHUDPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.type == .keyDown, let text = firstResponder as? NSText {
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let chars = event.charactersIgnoringModifiers?.lowercased()
+            if flags == .command {
+                switch chars {
+                case "a":
+                    text.selectAll(self)
+                    return true
+                case "c":
+                    text.copy(self)
+                    return true
+                case "v":
+                    text.paste(self)
+                    return true
+                case "x":
+                    text.cut(self)
+                    return true
+                case "z":
+                    if NSApp.sendAction(Selector(("undo:")), to: nil, from: self) {
+                        return true
+                    }
+                    if let undoManager = firstResponder?.undoManager, undoManager.canUndo {
+                        undoManager.undo()
+                        return true
+                    }
+                default:
+                    break
+                }
+            } else if flags == [.command, .shift], chars == "z" {
+                if NSApp.sendAction(Selector(("redo:")), to: nil, from: self) {
+                    return true
+                }
+                if let undoManager = firstResponder?.undoManager, undoManager.canRedo {
+                    undoManager.redo()
+                    return true
+                }
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 }
 
 @MainActor
-final class SelectionPopoverController {
+final class SelectionPopoverController: NSObject, NSWindowDelegate {
     static let shared = SelectionPopoverController()
 
     private let viewModel = SelectionActionViewModel()
@@ -22,7 +64,8 @@ final class SelectionPopoverController {
     private var previousApp: NSRunningApplication?
     var onOpenSettings: (() -> Void)?
 
-    private init() {
+    private override init() {
+        super.init()
         viewModel.onContentHeightMayHaveChanged = { [weak self] in
             self?.resizePanelForCurrentContent()
         }
@@ -60,19 +103,22 @@ final class SelectionPopoverController {
         autoHideWorkItem = nil
         removeKeyMonitor()
         viewModel.cancelAll()
-        panel?.orderOut(nil)
+        if let existing = panel {
+            existing.delegate = nil
+            existing.orderOut(nil)
+        }
         panel = nil
         isShowingCircle = false
 
-        if shouldRestore {
-            if let targetApp = previousApp, !targetApp.isTerminated {
+        if shouldRestore, let targetApp = previousApp, !targetApp.isTerminated {
+            if NSApp.isActive {
                 NSApp.yieldActivation(to: targetApp)
+            }
+            if !targetApp.isActive {
                 targetApp.activate()
             }
-            if !SettingsWindowController.shared.isVisible && !OnboardingWindowController.shared.isVisible {
-                NSApp.hide(nil)
-            }
         }
+        previousApp = nil
     }
 
     private func showCircularButton(near point: NSPoint) {
@@ -126,6 +172,7 @@ final class SelectionPopoverController {
         autoHideWorkItem?.cancel()
         autoHideWorkItem = nil
         removeKeyMonitor()
+        panel?.delegate = nil
         panel?.orderOut(nil)
         isShowingCircle = false
 
@@ -148,7 +195,8 @@ final class SelectionPopoverController {
 
         let initialHeight: CGFloat = viewModel.translationTriggered || viewModel.isInSubmenu ? 240 : 230
         let contentSize = NSSize(width: popWidth, height: initialHeight)
-        let p = makePanel(size: contentSize, nonActivating: false)
+        let p = makePanel(size: contentSize, nonActivating: true)
+        p.delegate = self
         NativeHUDChrome.mount(
             rootView: rootView,
             in: p,
@@ -167,13 +215,19 @@ final class SelectionPopoverController {
         }
 
         positionPopover(p, near: point, verticalOffset: 10)
-        if OnboardingWindowController.shared.hasOpenWindow && AccessibilityHelper.isTrusted {
-            OnboardingWindowController.shared.close()
-        }
-        NSApp.activate(ignoringOtherApps: true)
-        p.makeKeyAndOrderFront(nil)
         self.panel = p
+        p.orderFrontRegardless()
+        p.makeKeyAndOrderFront(nil)
         installKeyMonitor()
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        guard let resignedWindow = notification.object as? NSWindow,
+              resignedWindow === panel,
+              !isShowingCircle else {
+            return
+        }
+        dismiss(restoreFocus: false)
     }
 
     private func makePanel(size: NSSize, nonActivating: Bool) -> FloatingHUDPanel {

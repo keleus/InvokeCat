@@ -19,6 +19,7 @@ private final class ClosureMenuItem: NSMenuItem {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
+    private var workspaceActivationObserver: NSObjectProtocol?
 
     private enum HotKeyID {
         static let launcher: UInt32 = 1
@@ -44,6 +45,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         InputSourceManager.shared.start()
         CloudSyncManager.shared.start()
 
+        workspaceActivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Task { @MainActor in
+                SelectionPopoverController.shared.dismiss(restoreFocus: false)
+                if LauncherWindowController.shared.isVisible {
+                    LauncherWindowController.shared.hide(restoreFocus: false)
+                }
+            }
+        }
+
         // Show first-launch Accessibility onboarding wizard when not yet trusted
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
             let trusted = AccessibilityHelper.isTrusted
@@ -55,6 +69,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let observer = workspaceActivationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            workspaceActivationObserver = nil
+        }
         CleanModeController.shared.exit(animated: false)
         HotKeyManager.shared.unregisterAll()
         ClipboardManager.shared.stopMonitoring()
@@ -65,8 +83,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidResignActive(_ notification: Notification) {
         if LauncherWindowController.shared.isVisible {
-            LauncherWindowController.shared.hide()
+            LauncherWindowController.shared.hide(restoreFocus: false)
         }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        SelectionPopoverController.shared.dismiss(restoreFocus: false)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if SettingsWindowController.shared.deminiaturizeIfNeeded() {
+            return false
+        }
+        if OnboardingWindowController.shared.deminiaturizeIfNeeded() {
+            return false
+        }
+        return true
     }
 
     private func terminateLegacyHelperIfRunning() {
@@ -104,6 +136,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MouseSelectionMonitor.shared.onMouseDownOutsideApp = {
             Task { @MainActor in
                 SelectionPopoverController.shared.dismiss(restoreFocus: false)
+                if LauncherWindowController.shared.isVisible {
+                    LauncherWindowController.shared.hide(restoreFocus: false)
+                }
             }
         }
     }

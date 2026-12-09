@@ -34,6 +34,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         NSApp.setActivationPolicy(.regular)
 
         if let window {
+            if window.isMiniaturized {
+                window.deminiaturize(nil)
+            }
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
             return
@@ -69,10 +72,23 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window?.isVisible ?? false
     }
 
+    var hasOpenWindow: Bool {
+        guard let window else { return false }
+        return window.isVisible || window.isMiniaturized
+    }
+
+    @discardableResult
+    func deminiaturizeIfNeeded() -> Bool {
+        guard let window, window.isMiniaturized else { return false }
+        window.deminiaturize(nil)
+        window.makeKeyAndOrderFront(nil)
+        return true
+    }
+
     func windowWillClose(_ notification: Notification) {
         // Hide Dock icon again once Settings & Onboarding are both closed
         DispatchQueue.main.async {
-            if !self.isVisible && !OnboardingWindowController.shared.isVisible {
+            if !self.hasOpenWindow && !OnboardingWindowController.shared.hasOpenWindow {
                 NSApp.setActivationPolicy(.accessory)
             }
         }

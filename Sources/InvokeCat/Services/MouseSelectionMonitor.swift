@@ -49,7 +49,7 @@ final class MouseSelectionMonitor {
 
         switch event.type {
         case .leftMouseDown, .rightMouseDown:
-            if !isPointInsideOwnWindows(screenPoint) {
+            if !isPointInsideFloatingHUD(screenPoint) {
                 onMouseDownOutsideApp?()
             }
             if event.type == .leftMouseDown {
@@ -71,7 +71,7 @@ final class MouseSelectionMonitor {
             guard settings.selectionEnabled else { return }
             let mode = settings.resolvedTriggerMode
             guard mode == .hoverIcon || mode == .clickIcon else { return }
-            guard !isPointInsideOwnWindows(screenPoint) else { return }
+            guard !isPointInsideFloatingHUD(screenPoint) else { return }
             guard !isFrontmostExcluded() else { return }
 
             let now = Date()
@@ -90,7 +90,7 @@ final class MouseSelectionMonitor {
             guard settings.selectionEnabled,
                   settings.resolvedTriggerMode == .mouseButtonLongPress,
                   event.buttonNumber == settings.resolvedSelectionMouseButton.rawValue,
-                  !isPointInsideOwnWindows(screenPoint),
+                  !isPointInsideFloatingHUD(screenPoint),
                   !isFrontmostExcluded() else {
                 return
             }
@@ -114,8 +114,8 @@ final class MouseSelectionMonitor {
         }
     }
 
-    private func isPointInsideOwnWindows(_ point: NSPoint) -> Bool {
-        for window in NSApp.windows where window.isVisible {
+    private func isPointInsideFloatingHUD(_ point: NSPoint) -> Bool {
+        for window in NSApp.windows where window.isVisible && window is FloatingHUDPanel {
             var hitFrame = window.frame
             if let root = window.contentView as? TransparentHitTestContainerView {
                 hitFrame = hitFrame.insetBy(dx: root.inset, dy: root.inset)

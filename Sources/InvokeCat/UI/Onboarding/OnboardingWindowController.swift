@@ -17,7 +17,16 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
     }
 
     var hasOpenWindow: Bool {
-        window != nil
+        guard let window else { return false }
+        return window.isVisible || window.isMiniaturized
+    }
+
+    @discardableResult
+    func deminiaturizeIfNeeded() -> Bool {
+        guard let window, window.isMiniaturized else { return false }
+        window.deminiaturize(nil)
+        window.makeKeyAndOrderFront(nil)
+        return true
     }
 
     func show() {
@@ -25,6 +34,9 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
         NSApp.setActivationPolicy(.regular)
 
         if let window {
+            if window.isMiniaturized {
+                window.deminiaturize(nil)
+            }
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
             return
@@ -77,7 +89,7 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
     }
 
     private func restoreActivationPolicyIfNeeded() {
-        if !isVisible && !SettingsWindowController.shared.isVisible {
+        if !hasOpenWindow && !SettingsWindowController.shared.hasOpenWindow {
             NSApp.setActivationPolicy(.accessory)
         }
     }

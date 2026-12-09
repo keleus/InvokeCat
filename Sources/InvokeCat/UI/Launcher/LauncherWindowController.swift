@@ -3,7 +3,7 @@ import InvokeCatCore
 import SwiftUI
 
 @MainActor
-final class LauncherWindowController {
+final class LauncherWindowController: NSObject, NSWindowDelegate {
     static let shared = LauncherWindowController()
 
     private let viewModel = LauncherViewModel()
@@ -14,7 +14,9 @@ final class LauncherWindowController {
     private var previousApp: NSRunningApplication?
     var onOpenSettings: ((SettingsTab) -> Void)?
 
-    private init() {}
+    private override init() {
+        super.init()
+    }
 
     var isVisible: Bool {
         panel?.isVisible ?? false
@@ -43,6 +45,7 @@ final class LauncherWindowController {
         let desiredSize = AdaptiveWindowMetrics.launcherSize(for: screen)
         let desiredStyle = AppSettingsStore.shared.data.resolvedSurfaceStyle
         if panel == nil || mountedStyle != desiredStyle {
+            panel?.delegate = nil
             panel?.orderOut(nil)
             panel = nil
             createPanel(contentSize: desiredSize)
@@ -52,11 +55,8 @@ final class LauncherWindowController {
         }
 
         guard let panel else { return }
-        if OnboardingWindowController.shared.hasOpenWindow && AccessibilityHelper.isTrusted {
-            OnboardingWindowController.shared.close()
-        }
         centerPanelOnActiveScreen(panel)
-        NSApp.activate(ignoringOtherApps: true)
+        panel.orderFrontRegardless()
         panel.makeKeyAndOrderFront(nil)
         panel.invalidateShadow()
         installKeyMonitor()
@@ -98,17 +98,30 @@ final class LauncherWindowController {
 
     func hide(restoreFocus: Bool = true) {
         removeKeyMonitor()
-        panel?.orderOut(nil)
+        guard let panel, panel.isVisible else {
+            previousApp = nil
+            return
+        }
+        panel.orderOut(nil)
 
-        if restoreFocus {
-            if let targetApp = previousApp, !targetApp.isTerminated {
+        if restoreFocus, let targetApp = previousApp, !targetApp.isTerminated {
+            if NSApp.isActive {
                 NSApp.yieldActivation(to: targetApp)
+            }
+            if !targetApp.isActive {
                 targetApp.activate()
             }
-            if !SettingsWindowController.shared.isVisible && !OnboardingWindowController.shared.isVisible {
-                NSApp.hide(nil)
-            }
         }
+        previousApp = nil
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        guard let resignedWindow = notification.object as? NSWindow,
+              resignedWindow === panel,
+              isVisible else {
+            return
+        }
+        hide(restoreFocus: false)
     }
 
     private func createPanel(contentSize: NSSize) {
@@ -117,14 +130,16 @@ final class LauncherWindowController {
 
         let p = FloatingHUDPanel(
             contentRect: NSRect(origin: .zero, size: contentSize),
-            styleMask: [.borderless],
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
         p.isFloatingPanel = true
         p.level = .floating
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        p.hidesOnDeactivate = false
         p.isMovableByWindowBackground = true
+        p.delegate = self
 
         let rootView = LauncherView(
             viewModel: viewModel,
