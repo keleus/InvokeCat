@@ -4,8 +4,6 @@ import InvokeCatCore
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
-    private var selectionToggleMenuItem: NSMenuItem?
-    private var accessibilityMenuItem: NSMenuItem?
 
     private enum HotKeyID {
         static let launcher: UInt32 = 1
@@ -16,6 +14,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
 
+        // Terminate any legacy InvokeCatHelper process from older builds so events don't double-fire.
+        terminateLegacyHelperIfRunning()
+
         setupMainMenu()
         setupMenuBar()
         wireControllers()
@@ -24,15 +25,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Start core background services
         _ = AppSearchService.shared
         ClipboardManager.shared.startMonitoring()
-        HelperManager.shared.ensureRunningIfInstalled()
         MouseSelectionMonitor.shared.start()
 
-        // Show first-launch Helper & Accessibility onboarding wizard when Helper is not installed or not yet authorized
+        // Show first-launch Accessibility onboarding wizard when not yet trusted
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
-            HelperManager.shared.refreshState()
-            let helperReady = HelperManager.shared.isRunning && HelperManager.shared.isHelperAXTrusted
+            let trusted = AccessibilityHelper.isTrusted
             let hasCompleted = AppSettingsStore.shared.data.hasCompletedOnboarding ?? false
-            if !helperReady && (!hasCompleted || !HelperManager.shared.isInstalled) {
+            if !trusted && !hasCompleted {
                 OnboardingWindowController.shared.show()
             }
         }
@@ -50,6 +49,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func terminateLegacyHelperIfRunning() {
+        let legacyHelpers = NSRunningApplication.runningApplications(withBundleIdentifier: "com.invokecat.helper")
+        for app in legacyHelpers {
+            app.terminate()
+        }
+    }
+
     private func wireControllers() {
         LauncherWindowController.shared.onOpenSettings = { tab in
             SettingsWindowController.shared.show(tab: tab)
@@ -61,26 +67,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         SettingsWindowController.shared.onHotKeysChanged = { [weak self] in
             self?.registerHotKeys()
-            self?.refreshMenuTitles()
         }
 
-        HelperManager.shared.onTextSelected = { text, point, immediateExpand in
-            Task { @MainActor in
-                guard !LauncherWindowController.shared.isVisible else { return }
-                SelectionPopoverController.shared.handleTextSelected(text, at: point, immediateExpand: immediateExpand)
-            }
-        }
-
-        HelperManager.shared.onMouseDownOutside = {
-            Task { @MainActor in
-                SelectionPopoverController.shared.dismiss(restoreFocus: false)
-            }
-        }
-
-        // Fallback local monitor (only active when external Helper is not running)
         MouseSelectionMonitor.shared.onTextSelected = { text, point, immediateExpand in
             Task { @MainActor in
-                guard !HelperManager.shared.isRunning else { return }
                 guard !LauncherWindowController.shared.isVisible else { return }
                 SelectionPopoverController.shared.handleTextSelected(text, at: point, immediateExpand: immediateExpand)
             }
@@ -109,7 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             HotKeyManager.shared.register(id: HotKeyID.selection, combo: settings.resolvedSelectionHotKey) {
                 Task { @MainActor in
                     guard !LauncherWindowController.shared.isVisible else { return }
-                    HelperManager.shared.requestCaptureSelection()
+                    MouseSelectionMonitor.shared.captureSelectionNow(immediateExpand: true)
                 }
             }
         } else {
@@ -163,9 +153,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let menu = NSMenu()
         menu.delegate = self
+        item.menu = menu
+        self.statusItem = item
+    }
+
+    private func rebuildStatusMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+
+        let settings = AppSettingsStore.shared.data
 
         let openLauncher = NSMenuItem(
-            title: "打开启动器 (\(AppSettingsStore.shared.data.launcherHotKey.displayString))",
+            title: "打开启动器 (\(settings.launcherHotKey.displayString))",
             action: #selector(menuOpenLauncher),
             keyEquivalent: ""
         )
@@ -173,7 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(openLauncher)
 
         let openClipboard = NSMenuItem(
-            title: "剪切板历史 (\(AppSettingsStore.shared.data.clipboardHotKey.displayString))",
+            title: "剪切板历史 (\(settings.clipboardHotKey.displayString))",
             action: #selector(menuOpenClipboard),
             keyEquivalent: ""
         )
@@ -196,17 +194,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             keyEquivalent: ""
         )
         toggleSelection.target = self
-        toggleSelection.state = AppSettingsStore.shared.data.selectionEnabled ? .on : .off
-        selectionToggleMenuItem = toggleSelection
+        toggleSelection.state = settings.selectionEnabled ? .on : .off
         menu.addItem(toggleSelection)
 
+        let trusted = AccessibilityHelper.isTrusted
         let axItem = NSMenuItem(
-            title: "辅助功能权限状态",
+            title: trusted ? "✓ 辅助功能权限已就绪" : "⚠ 授予辅助功能权限…",
             action: #selector(menuOpenAccessibility),
             keyEquivalent: ""
         )
         axItem.target = self
-        accessibilityMenuItem = axItem
         menu.addItem(axItem)
 
         menu.addItem(.separator())
@@ -226,23 +223,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         quitItem.target = self
         menu.addItem(quitItem)
-
-        item.menu = menu
-        self.statusItem = item
-    }
-
-    private func refreshMenuTitles() {
-        guard let menu = statusItem?.menu else { return }
-        let settings = AppSettingsStore.shared.data
-        if menu.items.count >= 2 {
-            menu.items[0].title = "打开启动器 (\(settings.launcherHotKey.displayString))"
-            menu.items[1].title = "剪切板历史 (\(settings.clipboardHotKey.displayString))"
-        }
-        selectionToggleMenuItem?.state = settings.selectionEnabled ? .on : .off
-        let trusted = HelperManager.shared.isEffectiveAccessibilityReady
-        accessibilityMenuItem?.title = trusted
-            ? "✓ Helper 与权限已就绪"
-            : "⚠ Helper 安装与权限引导…"
     }
 
     @objc private func menuOpenLauncher() {
@@ -259,7 +239,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func menuToggleSelection() {
         AppSettingsStore.shared.data.selectionEnabled.toggle()
-        refreshMenuTitles()
+        registerHotKeys()
     }
 
     @objc private func menuOpenAccessibility() {
@@ -276,7 +256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 extension AppDelegate: NSMenuDelegate {
-    func menuWillOpen(_ menu: NSMenu) {
-        refreshMenuTitles()
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        rebuildStatusMenu(menu)
     }
 }

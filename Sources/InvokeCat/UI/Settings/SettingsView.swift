@@ -25,7 +25,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
 
     var subtitle: String {
         switch self {
-        case .general: return "全局快捷键、默认语言与独立 Helper 权限"
+        case .general: return "全局快捷键、默认语言与辅助功能权限"
         case .snippets: return "本地 AES-256-GCM 加密存储银行卡、API Key 与备忘，主启动器可直接搜索"
         case .selection: return "触发方式（悬停 / 点击 / 鼠标长按 / 快捷键）与按应用禁用"
         case .translation: return "管理内置词典、Bilibili、Google 与自定义多大模型渠道"
@@ -57,13 +57,13 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
 struct SettingsView: View {
     @ObservedObject var store = AppSettingsStore.shared
     @ObservedObject var appSearch = AppSearchService.shared
-    @ObservedObject var helper = HelperManager.shared
     @ObservedObject var snippetStore = SnippetStore.shared
     @Binding var selectedTab: SettingsTab
     let onHotKeysChanged: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var launchAtLogin = AccessibilityHelper.isLaunchAtLoginEnabled
+    @State private var isAXTrusted = AccessibilityHelper.isTrusted
     @State private var newExcludedBundleID = ""
     @State private var expandedChannelID: UUID?
     @State private var testingChannelID: UUID?
@@ -142,7 +142,10 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea()
         .onReceive(permissionTimer) { _ in
-            helper.refreshState()
+            isAXTrusted = AccessibilityHelper.isTrusted
+        }
+        .onAppear {
+            isAXTrusted = AccessibilityHelper.isTrusted
         }
     }
 
@@ -176,17 +179,17 @@ struct SettingsView: View {
 
             HStack(spacing: 6) {
                 Circle()
-                    .fill(helper.isEffectiveAccessibilityReady ? p.success : p.warning)
+                    .fill(isAXTrusted ? p.success : p.warning)
                     .frame(width: 7, height: 7)
-                Text(helper.isEffectiveAccessibilityReady ? "Helper 已就绪" : "Helper 待授权")
+                Text(isAXTrusted ? "权限已就绪" : "辅助功能待授权")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(helper.isEffectiveAccessibilityReady ? p.success : p.warning)
+                    .foregroundStyle(isAXTrusted ? p.success : p.warning)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(
                 Capsule()
-                    .fill(helper.isEffectiveAccessibilityReady ? p.successContainer.opacity(0.6) : p.surfaceContainer)
+                    .fill(isAXTrusted ? p.successContainer.opacity(0.6) : p.surfaceContainer)
             )
             .padding(.horizontal, 6)
             .padding(.bottom, 14)
@@ -330,50 +333,39 @@ struct SettingsView: View {
                 }
             }
 
-            MD3SettingsCard(title: "独立 Helper 与辅助功能权限", p: p) {
+            MD3SettingsCard(title: "辅助功能权限", p: p) {
                 HStack(spacing: 12) {
                     ZStack {
                         Circle()
-                            .fill(helper.isEffectiveAccessibilityReady ? p.successContainer : p.surfaceContainer)
+                            .fill(isAXTrusted ? p.successContainer : p.surfaceContainer)
                             .frame(width: 34, height: 34)
-                        Image(systemName: helper.isEffectiveAccessibilityReady ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
+                        Image(systemName: isAXTrusted ? "checkmark.shield.fill" : "exclamationmark.triangle.fill")
                             .font(.system(size: 14))
-                            .foregroundStyle(helper.isEffectiveAccessibilityReady ? p.success : p.warning)
+                            .foregroundStyle(isAXTrusted ? p.success : p.warning)
                     }
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(helper.isEffectiveAccessibilityReady ? "InvokeCatHelper 运行正常" : "需要安装并授权 InvokeCatHelper")
+                        Text(isAXTrusted ? "InvokeCat 辅助功能权限已授权" : "需要授予 InvokeCat 辅助功能权限")
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(p.onSurface)
-                        Text("独立驻留于本地目录，主程序后续更新无需重新授权。")
+                        Text("用于鼠标划词、剪切板自动粘贴与清洁模式锁键盘。使用本机固定签名后，更新应用无需重复授权。")
                             .font(.system(size: 11))
                             .foregroundStyle(p.onSurfaceMuted)
                     }
 
                     Spacer()
 
-                    Button("安装 / 引导") {
-                        OnboardingWindowController.shared.show()
-                    }
-                    .buttonStyle(MD3TonalButtonStyle())
-                }
-
-                if helper.isInstalled {
-                    MD3Divider()
-                    HStack(spacing: 8) {
-                        Text(helper.isRunning ? "版本 v\(helper.helperVersion ?? "1.0") · 运行中" : "已安装 · 未运行")
-                            .font(.system(size: 11))
-                            .foregroundStyle(p.onSurfaceMuted)
-                        Spacer()
-                        Button("在 Finder 显示") {
-                            helper.revealHelperInFinder()
+                    if isAXTrusted {
+                        Button("系统设置") {
+                            AccessibilityHelper.openAccessibilitySettings()
                         }
                         .buttonStyle(MD3OutlinedButtonStyle())
-
-                        Button("重装 Helper") {
-                            helper.installAndStartHelper(forceReinstall: true)
+                    } else {
+                        Button("前往授权") {
+                            AccessibilityHelper.requestPermissionPrompt()
+                            AccessibilityHelper.openAccessibilitySettings()
                         }
-                        .buttonStyle(MD3TonalButtonStyle())
+                        .buttonStyle(MD3FilledButtonStyle())
                     }
                 }
             }
@@ -550,29 +542,6 @@ struct SettingsView: View {
 
     private func selectionContent(_ p: MD3Palette) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            if helper.needsHelperUpdate {
-                MD3SettingsCard(title: "Helper 可更新", p: p) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
-                            .font(.system(size: 18))
-                            .foregroundStyle(p.primary)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("新版 InvokeCatHelper v\(HelperIPC.helperVersion) 已就绪")
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(p.onSurface)
-                            Text("支持长按鼠标中键/前进/后退键与自定义快捷键取词。")
-                                .font(.system(size: 11))
-                                .foregroundStyle(p.onSurfaceMuted)
-                        }
-                        Spacer()
-                        Button("更新 Helper") {
-                            helper.installAndStartHelper(forceReinstall: true)
-                        }
-                        .buttonStyle(MD3FilledButtonStyle())
-                    }
-                }
-            }
-
             MD3SettingsCard(title: "划词触发方式", p: p) {
                 MD3SettingsRow(title: "启用划词功能", p: p) {
                     Toggle("", isOn: $store.data.selectionEnabled)

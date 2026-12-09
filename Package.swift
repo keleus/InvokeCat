@@ -8,8 +8,7 @@ let package = Package(
         .macOS(.v14)
     ],
     products: [
-        .executable(name: "InvokeCat", targets: ["InvokeCat"]),
-        .executable(name: "InvokeCatHelper", targets: ["InvokeCatHelper"])
+        .executable(name: "InvokeCat", targets: ["InvokeCat"])
     ],
     targets: [
         .target(
@@ -31,24 +30,13 @@ let package = Package(
             ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
+                .linkedFramework("ApplicationServices"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("CoreServices"),
                 .linkedFramework("NaturalLanguage"),
                 .linkedFramework("Security"),
                 .linkedFramework("ServiceManagement"),
                 .linkedFramework("Vision")
-            ]
-        ),
-        .executableTarget(
-            name: "InvokeCatHelper",
-            dependencies: ["InvokeCatCore"],
-            path: "Sources/InvokeCatHelper",
-            swiftSettings: [
-                .swiftLanguageMode(.v5)
-            ],
-            linkerSettings: [
-                .linkedFramework("AppKit"),
-                .linkedFramework("ApplicationServices")
             ]
         ),
         .testTarget(

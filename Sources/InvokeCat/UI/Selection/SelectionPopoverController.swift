@@ -69,7 +69,7 @@ final class SelectionPopoverController {
                 NSApp.yieldActivation(to: targetApp)
                 targetApp.activate()
             }
-            if !SettingsWindowController.shared.isVisible {
+            if !SettingsWindowController.shared.isVisible && !OnboardingWindowController.shared.isVisible {
                 NSApp.hide(nil)
             }
         }
@@ -167,6 +167,9 @@ final class SelectionPopoverController {
         }
 
         positionPopover(p, near: point, verticalOffset: 10)
+        if OnboardingWindowController.shared.hasOpenWindow && AccessibilityHelper.isTrusted {
+            OnboardingWindowController.shared.close()
+        }
         NSApp.activate(ignoringOtherApps: true)
         p.makeKeyAndOrderFront(nil)
         self.panel = p

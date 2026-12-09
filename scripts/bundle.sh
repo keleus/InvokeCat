@@ -3,7 +3,24 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="InvokeCat"
-BUILD_CONFIG="${1:-release}"
+BUILD_CONFIG="release"
+INSTALL_APP=false
+
+for arg in "$@"; do
+  case "$arg" in
+    --install)
+      INSTALL_APP=true
+      ;;
+    debug|release)
+      BUILD_CONFIG="$arg"
+      ;;
+    *)
+      echo "Usage: $0 [debug|release] [--install]" >&2
+      exit 1
+      ;;
+  esac
+done
+
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 CONTENTS_DIR="$APP_BUNDLE/Contents"
@@ -24,15 +41,9 @@ swift build -c "$BUILD_CONFIG" "${EXTRA_FLAGS[@]}"
 
 BIN_DIR="$(swift build -c "$BUILD_CONFIG" "${EXTRA_FLAGS[@]}" --show-bin-path)"
 BIN_PATH="$BIN_DIR/$APP_NAME"
-HELPER_NAME="InvokeCatHelper"
-HELPER_BIN_PATH="$BIN_DIR/$HELPER_NAME"
 
 if [[ ! -f "$BIN_PATH" ]]; then
   echo "Error: compiled binary not found at $BIN_PATH" >&2
-  exit 1
-fi
-if [[ ! -f "$HELPER_BIN_PATH" ]]; then
-  echo "Error: compiled helper binary not found at $HELPER_BIN_PATH" >&2
   exit 1
 fi
 
@@ -44,14 +55,7 @@ cp "$BIN_PATH" "$MACOS_DIR/$APP_NAME"
 chmod +x "$MACOS_DIR/$APP_NAME"
 cp "$ROOT_DIR/Resources/Info.plist" "$CONTENTS_DIR/Info.plist"
 
-# Build embedded InvokeCatHelper.app inside Resources/ so first-launch wizard can install it once
-HELPER_BUNDLE="$RESOURCES_DIR/$HELPER_NAME.app"
-mkdir -p "$HELPER_BUNDLE/Contents/MacOS" "$HELPER_BUNDLE/Contents/Resources"
-cp "$HELPER_BIN_PATH" "$HELPER_BUNDLE/Contents/MacOS/$HELPER_NAME"
-chmod +x "$HELPER_BUNDLE/Contents/MacOS/$HELPER_NAME"
-cp "$ROOT_DIR/Resources/HelperInfo.plist" "$HELPER_BUNDLE/Contents/Info.plist"
-
-# Generate native macOS AppIcon.icns using SF Symbols + CoreGraphics
+# Generate native macOS AppIcon.icns using CoreGraphics
 ICONSET_DIR="$DIST_DIR/AppIcon.iconset"
 rm -rf "$ICONSET_DIR"
 mkdir -p "$ICONSET_DIR"
@@ -112,7 +116,7 @@ for (filename, px) in sizes {
     ])!
     gradient.draw(in: rounded, angle: -45)
 
-    // Draw crisp geometric cat silhouette + spark
+    // Draw crisp geometric cat silhouette
     let catPath = NSBezierPath()
     let cx = fpx * 0.5
     let cy = fpx * 0.45
@@ -168,9 +172,6 @@ if command -v iconutil >/dev/null 2>&1 && iconutil -c icns "$ICONSET_DIR" -o "$R
 elif command -v sips >/dev/null 2>&1; then
   sips -s format icns "$ICONSET_DIR/icon_512x512@2x.png" --out "$RESOURCES_DIR/AppIcon.icns" >/dev/null
 fi
-if [[ -f "$RESOURCES_DIR/AppIcon.icns" ]]; then
-  cp "$RESOURCES_DIR/AppIcon.icns" "$HELPER_BUNDLE/Contents/Resources/AppIcon.icns"
-fi
 rm -rf "$ICONSET_DIR"
 
 SIGN_IDENTITY="${CODESIGN_IDENTITY:-}"
@@ -182,15 +183,26 @@ if [[ -z "$SIGN_IDENTITY" ]]; then
 fi
 
 if [[ -n "$SIGN_IDENTITY" ]]; then
-  echo "==> Signing helper & app with persistent identity: $SIGN_IDENTITY"
-  codesign --force --deep --sign "$SIGN_IDENTITY" "$HELPER_BUNDLE"
+  echo "==> Signing app with persistent identity: $SIGN_IDENTITY"
   codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
 else
-  echo "==> Ad-hoc signing helper & app..."
-  codesign --force --deep --sign - "$HELPER_BUNDLE"
+  echo "==> Warning: No persistent signing identity found; falling back to ad-hoc signing."
+  echo "    Run ./scripts/setup-signing.sh once so macOS Accessibility permissions persist across rebuilds."
   codesign --force --deep --sign - "$APP_BUNDLE"
 fi
 
 echo "==> Done! App bundle created at:"
 echo "    $APP_BUNDLE"
-echo "    Run with: open \"$APP_BUNDLE\""
+
+if [[ "$INSTALL_APP" == true ]]; then
+  echo "==> Installing to /Applications/$APP_NAME.app..."
+  pkill -x "$APP_NAME" 2>/dev/null || true
+  pkill -x "InvokeCatHelper" 2>/dev/null || true
+  sleep 0.5
+  rm -rf "/Applications/$APP_NAME.app"
+  cp -R "$APP_BUNDLE" "/Applications/$APP_NAME.app"
+  open "/Applications/$APP_NAME.app"
+  echo "==> Installed and launched /Applications/$APP_NAME.app"
+else
+  echo "    Run with: open \"$APP_BUNDLE\"  (or pass --install to install to /Applications)"
+fi

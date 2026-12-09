@@ -212,20 +212,20 @@ final class ClipboardManager: ObservableObject {
     }
 
     func simulatePaste() {
-        Task { @MainActor in
-            HelperManager.shared.requestPaste()
-        }
+        simulateLocalPaste()
     }
 
     func simulateLocalPaste() {
         guard AccessibilityHelper.isTrusted else { return }
-        let source = CGEventSource(stateID: .combinedSessionState)
+        let source = CGEventSource(stateID: .hidSystemState)
         let keyDown = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: true) // 'V'
         keyDown?.flags = .maskCommand
         let keyUp = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: false)
         keyUp?.flags = .maskCommand
         keyDown?.post(tap: .cghidEventTap)
-        keyUp?.post(tap: .cghidEventTap)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.015) {
+            keyUp?.post(tap: .cghidEventTap)
+        }
     }
 
     private func checkPasteboard() {

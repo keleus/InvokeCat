@@ -52,6 +52,9 @@ final class LauncherWindowController {
         }
 
         guard let panel else { return }
+        if OnboardingWindowController.shared.hasOpenWindow && AccessibilityHelper.isTrusted {
+            OnboardingWindowController.shared.close()
+        }
         centerPanelOnActiveScreen(panel)
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
@@ -94,7 +97,7 @@ final class LauncherWindowController {
                 NSApp.yieldActivation(to: targetApp)
                 targetApp.activate()
             }
-            if !SettingsWindowController.shared.isVisible {
+            if !SettingsWindowController.shared.isVisible && !OnboardingWindowController.shared.isVisible {
                 NSApp.hide(nil)
             }
         }
@@ -212,7 +215,7 @@ final class LauncherWindowController {
         ClipboardManager.shared.copyItemToPasteboard(item)
         hide(restoreFocus: true)
 
-        guard autoPaste, HelperManager.shared.isEffectiveAccessibilityReady else { return }
+        guard autoPaste, AccessibilityHelper.isTrusted else { return }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
             ClipboardManager.shared.simulatePaste()
@@ -226,7 +229,7 @@ final class LauncherWindowController {
         ClipboardManager.shared.copyConcealedText(item.content, autoClearAfter: 15)
         hide(restoreFocus: true)
 
-        guard autoPaste, HelperManager.shared.isEffectiveAccessibilityReady else { return }
+        guard autoPaste, AccessibilityHelper.isTrusted else { return }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
             ClipboardManager.shared.simulatePaste()

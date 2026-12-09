@@ -70,9 +70,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
-        // Hide Dock icon again once Settings closes
+        // Hide Dock icon again once Settings & Onboarding are both closed
         DispatchQueue.main.async {
-            if !self.isVisible {
+            if !self.isVisible && !OnboardingWindowController.shared.isVisible {
                 NSApp.setActivationPolicy(.accessory)
             }
         }

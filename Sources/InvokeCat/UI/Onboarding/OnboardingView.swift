@@ -1,11 +1,14 @@
 import AppKit
+import Combine
 import InvokeCatCore
 import SwiftUI
 
 struct OnboardingView: View {
-    @ObservedObject var helper = HelperManager.shared
     @Environment(\.colorScheme) private var colorScheme
+    @State private var isTrusted: Bool = AccessibilityHelper.isTrusted
     let onClose: () -> Void
+
+    private let timer = Timer.publish(every: 1.0, on: .main, in: .common).autoconnect()
 
     var body: some View {
         let p = MD3Palette(colorScheme)
@@ -25,7 +28,7 @@ struct OnboardingView: View {
                     Text("欢迎使用 InvokeCat")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(p.onSurface)
-                    Text("安装独立 Helper 并授权一次，后续更新主程序无需再重复授权。")
+                    Text("授予一次辅助功能权限即可启用全部能力，固定签名后更新无需重复授权。")
                         .font(.system(size: 11.5))
                         .foregroundStyle(p.onSurfaceMuted)
                 }
@@ -38,63 +41,22 @@ struct OnboardingView: View {
 
             VStack(spacing: 12) {
                 stepCard(
-                    number: 1,
-                    isDone: helper.isInstalled && helper.isRunning,
-                    title: "安装独立辅助组件（InvokeCatHelper）",
-                    description: "独立常驻于 Application Support 目录，主程序更新不会改变 Helper 签名。",
+                    isDone: isTrusted,
+                    title: "授予 InvokeCat 辅助功能权限",
+                    description: "用于鼠标划词翻译/解码、剪切板自动粘贴以及清洁模式锁定键盘。请在系统设置中勾选 InvokeCat。",
                     p: p
                 ) {
-                    if helper.isInstalled && helper.isRunning {
-                        Label("已运行", systemImage: "checkmark.circle.fill")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(p.success)
-                    } else if helper.isInstalled {
-                        Button("启动 Helper") {
-                            helper.launchInstalledHelper()
-                        }
-                        .buttonStyle(MD3FilledButtonStyle())
-                    } else {
-                        Button("一键安装") {
-                            helper.installAndStartHelper(forceReinstall: false)
-                        }
-                        .buttonStyle(MD3FilledButtonStyle())
-                    }
-                }
-
-                stepCard(
-                    number: 2,
-                    isDone: helper.isRunning && helper.isHelperAXTrusted,
-                    title: "授予 InvokeCatHelper 辅助功能权限",
-                    description: "用于划词触发与剪切板自动粘贴。请在系统设置中勾选 InvokeCatHelper。",
-                    p: p
-                ) {
-                    if helper.isRunning && helper.isHelperAXTrusted {
+                    if isTrusted {
                         Label("已授权", systemImage: "checkmark.circle.fill")
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(p.success)
                     } else {
-                        HStack(spacing: 6) {
-                            if helper.isInstalled {
-                                Button("定位") {
-                                    helper.revealHelperInFinder()
-                                }
-                                .buttonStyle(MD3OutlinedButtonStyle())
-                                .help("在 Finder 中显示 InvokeCatHelper.app")
-                            }
-                            Button("前往授权") {
-                                helper.requestHelperAccessibilityPrompt()
-                            }
-                            .buttonStyle(MD3FilledButtonStyle())
-                            .disabled(!helper.isInstalled)
+                        Button("前往授权") {
+                            AccessibilityHelper.requestPermissionPrompt()
+                            AccessibilityHelper.openAccessibilitySettings()
                         }
+                        .buttonStyle(MD3FilledButtonStyle())
                     }
-                }
-
-                if let error = helper.lastError {
-                    Text(error)
-                        .font(.system(size: 11))
-                        .foregroundStyle(p.error)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             .padding(20)
@@ -109,7 +71,7 @@ struct OnboardingView: View {
 
                 Spacer()
 
-                if !(helper.isRunning && helper.isHelperAXTrusted) {
+                if !isTrusted {
                     Button("稍后设置") {
                         AppSettingsStore.shared.data.hasCompletedOnboarding = true
                         onClose()
@@ -117,7 +79,7 @@ struct OnboardingView: View {
                     .buttonStyle(MD3OutlinedButtonStyle())
                 }
 
-                Button(helper.isRunning && helper.isHelperAXTrusted ? "开始使用" : "完成") {
+                Button(isTrusted ? "开始使用" : "完成") {
                     AppSettingsStore.shared.data.hasCompletedOnboarding = true
                     onClose()
                 }
@@ -127,13 +89,25 @@ struct OnboardingView: View {
             .padding(.vertical, 14)
             .background(p.surfaceContainerLow)
         }
-        .frame(width: 504, height: 386)
+        .frame(width: 504, height: 300)
         .background(p.surface)
         .ignoresSafeArea()
+        .onReceive(timer) { _ in
+            let nowTrusted = AccessibilityHelper.isTrusted
+            let becameTrusted = !isTrusted && nowTrusted
+            isTrusted = nowTrusted
+            if becameTrusted {
+                AppSettingsStore.shared.data.hasCompletedOnboarding = true
+                // Close automatically once permission is granted so it won't pop back up on later activation
+                let delay: TimeInterval = NSApp.isActive ? 0.6 : 0.1
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    onClose()
+                }
+            }
+        }
     }
 
     private func stepCard<Action: View>(
-        number: Int,
         isDone: Bool,
         title: String,
         description: String,
@@ -144,16 +118,10 @@ struct OnboardingView: View {
             ZStack {
                 Circle()
                     .fill(isDone ? p.successContainer : p.primaryContainer)
-                    .frame(width: 28, height: 28)
-                if isDone {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 11.5, weight: .bold))
-                        .foregroundStyle(p.success)
-                } else {
-                    Text("\(number)")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(p.onPrimaryContainer)
-                }
+                    .frame(width: 30, height: 30)
+                Image(systemName: isDone ? "checkmark" : "hand.raised.fill")
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(isDone ? p.success : p.onPrimaryContainer)
             }
 
             VStack(alignment: .leading, spacing: 3) {
