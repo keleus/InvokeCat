@@ -262,6 +262,12 @@ public struct AppSettingsData: Codable, Equatable, Sendable {
     public var llmModel: String? = nil
     public var llmSystemPrompt: String? = nil
 
+    // Cloud Sync (local-only configuration & sync timestamp; folder path is never synced across devices)
+    public var cloudSyncEnabled: Bool? = false
+    public var cloudSyncFolderPath: String? = nil
+    public var cloudSyncDeviceID: String? = nil
+    public var syncableSettingsUpdatedAt: Date? = nil
+
     public init() {}
 
     public var resolvedSurfaceStyle: WindowSurfaceStyle {
@@ -402,6 +408,23 @@ public struct AppSettingsData: Codable, Equatable, Sendable {
         }
         inputSourceRules = rules
     }
+
+    public var resolvedCloudSyncEnabled: Bool {
+        cloudSyncEnabled ?? false
+    }
+
+    public var resolvedSyncableSettingsUpdatedAt: Date {
+        syncableSettingsUpdatedAt ?? .distantPast
+    }
+
+    public func extractSyncableSettings() -> SyncableSettingsPayload {
+        SyncableSettingsPayload(from: self)
+    }
+
+    public mutating func applySyncableSettings(_ payload: SyncableSettingsPayload, updatedAt: Date) {
+        payload.apply(to: &self)
+        syncableSettingsUpdatedAt = updatedAt
+    }
 }
 
 public final class AppSettingsStore: ObservableObject {
@@ -410,12 +433,24 @@ public final class AppSettingsStore: ObservableObject {
     @Published public var data: AppSettingsData {
         didSet {
             if !isLoading {
+                let syncableChanged = oldValue.extractSyncableSettings() != data.extractSyncableSettings()
+                if syncableChanged && !isApplyingRemoteSync {
+                    isLoading = true
+                    data.syncableSettingsUpdatedAt = Date()
+                    isLoading = false
+                }
                 save()
+                if syncableChanged && !isApplyingRemoteSync {
+                    onSyncableSettingsChanged?()
+                }
             }
         }
     }
 
+    public var onSyncableSettingsChanged: (() -> Void)?
+
     private var isLoading = false
+    private var isApplyingRemoteSync = false
     private let fileURL: URL
     private let legacyInputPrimaryDefaults: UserDefaults?
 
@@ -507,10 +542,22 @@ public final class AppSettingsStore: ObservableObject {
             decoded.settingsSchemaVersion = 6
             migrated = true
         }
+        if decoded.cloudSyncDeviceID == nil || decoded.cloudSyncDeviceID?.isEmpty == true {
+            decoded.cloudSyncDeviceID = UUID().uuidString
+            migrated = true
+        }
         self.data = decoded
         if migrated {
             save()
         }
+    }
+
+    public func applyRemoteSyncableSettings(_ payload: SyncableSettingsPayload, updatedAt: Date) {
+        isApplyingRemoteSync = true
+        defer { isApplyingRemoteSync = false }
+        var copy = data
+        copy.applySyncableSettings(payload, updatedAt: updatedAt)
+        data = copy
     }
 
     public func save() {

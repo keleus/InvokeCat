@@ -140,10 +140,17 @@ public enum SnippetVaultCrypto {
     }
 }
 
+private struct SnippetVaultDocument: Codable {
+    var items: [SnippetItem]
+    var deletedTombstones: [UUID: Date]
+}
+
 public final class SnippetStore: ObservableObject {
     public static let shared = SnippetStore()
 
     @Published public private(set) var items: [SnippetItem] = []
+    public private(set) var deletedTombstones: [UUID: Date] = [:]
+    public var onLocalSnippetsChanged: (() -> Void)?
 
     private let vaultURL: URL
     private let saltURL: URL
@@ -195,9 +202,11 @@ public final class SnippetStore: ObservableObject {
             useCount: 0,
             updatedAt: Date()
         )
+        deletedTombstones.removeValue(forKey: item.id)
         items.insert(item, at: 0)
         items = sortedItems()
         save()
+        onLocalSnippetsChanged?()
         return item
     }
 
@@ -207,16 +216,20 @@ public final class SnippetStore: ObservableObject {
         copy.title = copy.title.trimmingCharacters(in: .whitespacesAndNewlines)
         copy.keyword = copy.keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         copy.updatedAt = Date()
+        deletedTombstones.removeValue(forKey: copy.id)
         items[idx] = copy
         items = sortedItems()
         save()
+        onLocalSnippetsChanged?()
     }
 
     public func togglePin(_ item: SnippetItem) {
         guard let idx = items.firstIndex(where: { $0.id == item.id }) else { return }
         items[idx].isPinned.toggle()
+        items[idx].updatedAt = Date()
         items = sortedItems()
         save()
+        onLocalSnippetsChanged?()
     }
 
     public func recordUsage(_ item: SnippetItem) {
@@ -225,10 +238,25 @@ public final class SnippetStore: ObservableObject {
         items[idx].updatedAt = Date()
         items = sortedItems()
         save()
+        onLocalSnippetsChanged?()
     }
 
     public func delete(_ item: SnippetItem) {
         items.removeAll { $0.id == item.id }
+        deletedTombstones[item.id] = Date()
+        deletedTombstones = CloudSyncMerger.pruneTombstones(deletedTombstones)
+        save()
+        onLocalSnippetsChanged?()
+    }
+
+    /// Applies remotely merged snippets and tombstones without triggering a redundant sync push.
+    public func applyRemoteMerge(items mergedItems: [SnippetItem], deletedTombstones mergedTombstones: [UUID: Date]) {
+        self.items = mergedItems.sorted { lhs, rhs in
+            if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
+            if lhs.useCount != rhs.useCount { return lhs.useCount > rhs.useCount }
+            return lhs.updatedAt > rhs.updatedAt
+        }
+        self.deletedTombstones = CloudSyncMerger.pruneTombstones(mergedTombstones)
         save()
     }
 
@@ -262,22 +290,38 @@ public final class SnippetStore: ObservableObject {
             return
         }
         let key = loadOrCreateKey()
-        guard let plaintext = try? SnippetVaultCrypto.decrypt(encrypted, using: key),
-              let decoded = try? JSONDecoder().decode([SnippetItem].self, from: plaintext) else {
+        guard let plaintext = try? SnippetVaultCrypto.decrypt(encrypted, using: key) else {
             NSLog("[InvokeCat] Failed to decrypt snippets vault")
             return
         }
-        items = decoded.sorted { lhs, rhs in
-            if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
-            if lhs.useCount != rhs.useCount { return lhs.useCount > rhs.useCount }
-            return lhs.updatedAt > rhs.updatedAt
+        let decoder = JSONDecoder()
+        if let doc = try? decoder.decode(SnippetVaultDocument.self, from: plaintext) {
+            items = doc.items.sorted { lhs, rhs in
+                if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
+                if lhs.useCount != rhs.useCount { return lhs.useCount > rhs.useCount }
+                return lhs.updatedAt > rhs.updatedAt
+            }
+            deletedTombstones = CloudSyncMerger.pruneTombstones(doc.deletedTombstones)
+        } else if let legacyItems = try? decoder.decode([SnippetItem].self, from: plaintext) {
+            items = legacyItems.sorted { lhs, rhs in
+                if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
+                if lhs.useCount != rhs.useCount { return lhs.useCount > rhs.useCount }
+                return lhs.updatedAt > rhs.updatedAt
+            }
+            deletedTombstones = [:]
+        } else {
+            NSLog("[InvokeCat] Failed to decode snippets vault")
         }
     }
 
     public func save() {
         do {
             let encoder = JSONEncoder()
-            let plaintext = try encoder.encode(items)
+            let doc = SnippetVaultDocument(
+                items: items,
+                deletedTombstones: CloudSyncMerger.pruneTombstones(deletedTombstones)
+            )
+            let plaintext = try encoder.encode(doc)
             let key = loadOrCreateKey()
             let encrypted = try SnippetVaultCrypto.encrypt(plaintext, using: key)
 

@@ -11,6 +11,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case selection
     case translation
     case clipboard
+    case sync
 
     var id: String { rawValue }
 
@@ -22,6 +23,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .selection: return "划词"
         case .translation: return "翻译渠道"
         case .clipboard: return "剪切板"
+        case .sync: return "云同步"
         }
     }
 
@@ -33,6 +35,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .selection: return "触发方式（悬停 / 点击 / 鼠标长按 / 快捷键）与按应用禁用"
         case .translation: return "管理内置词典、Bilibili、Google 与自定义多大模型渠道"
         case .clipboard: return "历史记录容量、自动粘贴、图片 OCR 与数据管理"
+        case .sync: return "端到端加密同步偏好设置与常用词（支持 iCloud Drive 与自定义网盘目录）"
         }
     }
 
@@ -44,6 +47,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .selection: return "cursorarrow.click.2"
         case .translation: return "character.book.closed"
         case .clipboard: return "doc.on.clipboard"
+        case .sync: return "icloud"
         }
     }
 
@@ -55,6 +59,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .selection: return "cursorarrow.click.2"
         case .translation: return "character.book.closed.fill"
         case .clipboard: return "doc.on.clipboard.fill"
+        case .sync: return "icloud.fill"
         }
     }
 }
@@ -64,6 +69,7 @@ struct SettingsView: View {
     @ObservedObject var appSearch = AppSearchService.shared
     @ObservedObject var inputSourceManager = InputSourceManager.shared
     @ObservedObject var snippetStore = SnippetStore.shared
+    @ObservedObject var cloudSync = CloudSyncManager.shared
     @Binding var selectedTab: SettingsTab
     let onHotKeysChanged: () -> Void
 
@@ -83,6 +89,11 @@ struct SettingsView: View {
     @State private var newSnippetContent = ""
     @State private var newSnippetSensitive = true
     @State private var revealedSettingsSnippetIDs: Set<UUID> = []
+
+    // Cloud Sync editor state
+    @State private var syncPassphraseInput = ""
+    @State private var showSyncPassphrase = false
+    @State private var copiedPassphraseFeedback = false
 
     private let permissionTimer = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
 
@@ -155,6 +166,7 @@ struct SettingsView: View {
         .onAppear {
             isAXTrusted = AccessibilityHelper.isTrusted
             inputSourceManager.refreshAvailableSources()
+            cloudSync.refreshFolderMetadata()
         }
     }
 
@@ -269,6 +281,8 @@ struct SettingsView: View {
                         translationContent(p)
                     case .clipboard:
                         clipboardContent(p)
+                    case .sync:
+                        cloudSyncContent(p)
                     }
                 }
                 .padding(.horizontal, 24)
@@ -1274,6 +1288,387 @@ struct SettingsView: View {
             }
         }
     }
+
+    // MARK: - Cloud Sync Content
+
+    private var cloudSyncEnabledBinding: Binding<Bool> {
+        Binding(
+            get: { store.data.resolvedCloudSyncEnabled },
+            set: { enabled in
+                cloudSync.setEnabled(enabled)
+            }
+        )
+    }
+
+    private func cloudSyncContent(_ p: MD3Palette) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // Card 1: Status & Master Switch
+            MD3SettingsCard(title: "同步状态", p: p) {
+                MD3SettingsRow(
+                    title: "启用文件夹云同步",
+                    subtitle: "支持 iCloud Drive、坚果云、Dropbox、OneDrive 或 Syncthing 同步目录，无需苹果付费开发者账号",
+                    p: p
+                ) {
+                    Toggle("", isOn: cloudSyncEnabledBinding)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .tint(p.primary)
+                }
+
+                MD3Divider()
+
+                HStack(spacing: 10) {
+                    syncStatusPill(p)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let syncedAt = cloudSync.lastSyncedAt {
+                            Text("上次同步：\(Self.syncDateFormatter.string(from: syncedAt))")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(p.onSurface)
+                        } else {
+                            Text(cloudSync.isEnabled ? "尚未完成首次同步" : "开启后将自动监听目录变更并在本地修改时增量同步")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(p.onSurfaceVariant)
+                        }
+
+                        if !cloudSync.lastSummary.isEmpty {
+                            Text(cloudSync.lastSummary)
+                                .font(.system(size: 11))
+                                .foregroundStyle(p.onSurfaceMuted)
+                        }
+                    }
+
+                    Spacer()
+
+                    if cloudSync.currentFolderURL != nil {
+                        Button("打开目录") {
+                            cloudSync.openSyncFolderInFinder()
+                        }
+                        .buttonStyle(MD3OutlinedButtonStyle())
+                    }
+
+                    Button("立即同步") {
+                        cloudSync.syncNow()
+                    }
+                    .buttonStyle(MD3FilledButtonStyle())
+                    .disabled(!cloudSync.isEnabled || cloudSync.currentFolderURL == nil || !cloudSync.hasSavedPassphrase || cloudSync.state == .syncing)
+                }
+
+                if case .error(let message) = cloudSync.state {
+                    HStack(alignment: .top, spacing: 7) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(p.error)
+                            .padding(.top, 1)
+                        Text(message)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(p.error)
+                            .textSelection(.enabled)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(p.error.opacity(0.10))
+                    )
+                }
+            }
+
+            // Card 2: Sync Folder Selection (iCloud Drive / Custom)
+            MD3SettingsCard(title: "同步目录（仅保存于本机）", p: p) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: isCurrentFolderInICloudDrive ? "icloud.fill" : "folder.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(p.primary)
+
+                        Text(cloudSync.currentFolderURL?.path ?? "尚未选择同步文件夹")
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(cloudSync.currentFolderURL == nil ? p.onSurfaceMuted : p.onSurface)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(p.surfaceContainerLow)
+                    )
+
+                    HStack(spacing: 8) {
+                        Button {
+                            cloudSync.useDefaultICloudDriveFolder()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "icloud")
+                                Text("使用 iCloud Drive 目录")
+                            }
+                        }
+                        .buttonStyle(MD3TonalButtonStyle())
+                        .disabled(!cloudSync.isICloudDriveAvailable)
+
+                        Button("选择其他文件夹…") {
+                            pickSyncFolder()
+                        }
+                        .buttonStyle(MD3OutlinedButtonStyle())
+
+                        Spacer()
+
+                        if !cloudSync.isICloudDriveAvailable {
+                            Text("未检测到 iCloud Drive")
+                                .font(.system(size: 11))
+                                .foregroundStyle(p.warning)
+                        }
+                    }
+
+                    if cloudSync.hasExistingRemoteVault {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.seal.fill")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(p.primary)
+                            Text("检测到该目录中已存在加密云端数据（invokecat-sync.vault）。在新 Mac 上请输入相同的同步主密码解锁并自动合并。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(p.onSurfaceVariant)
+                        }
+                    } else if cloudSync.currentFolderURL != nil {
+                        Text("同步文件将以密文形式保存为目录中的 invokecat-sync.vault（支持自动拉取 iCloud 占位文件并合并多端冲突副本）。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.onSurfaceMuted)
+                    }
+                }
+            }
+
+            // Card 3: End-to-End Encryption Passphrase
+            MD3SettingsCard(title: "端到端加密（E2EE）主密码", p: p) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: cloudSync.hasSavedPassphrase ? "key.fill" : "lock.open.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(cloudSync.hasSavedPassphrase ? p.success : p.warning)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(cloudSync.hasSavedPassphrase ? "同步主密码已安全保存于本机 macOS 钥匙串" : "请设置或输入同步主密码")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(p.onSurface)
+                            Text("云端文件使用 PBKDF2-HMAC-SHA256（200,000 轮）+ AES-256-GCM 整包加密。网盘仅能看到密文，忘记主密码将无法恢复云端数据。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(p.onSurfaceMuted)
+                        }
+                        Spacer()
+                    }
+
+                    HStack(spacing: 8) {
+                        Group {
+                            if showSyncPassphrase {
+                                TextField("输入同步主密码（多台 Mac 保持一致）", text: $syncPassphraseInput)
+                            } else {
+                                SecureField("输入同步主密码（多台 Mac 保持一致）", text: $syncPassphraseInput)
+                            }
+                        }
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12, design: .monospaced))
+                        .padding(.horizontal, 12)
+                        .frame(height: 32)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(p.surfaceContainerLow)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(p.outlineVariant, lineWidth: 1)
+                        )
+
+                        Button {
+                            showSyncPassphrase.toggle()
+                        } label: {
+                            Image(systemName: showSyncPassphrase ? "eye.slash" : "eye")
+                                .font(.system(size: 12))
+                                .foregroundStyle(p.onSurfaceVariant)
+                                .frame(width: 30, height: 30)
+                                .background(Circle().fill(p.surfaceContainer))
+                        }
+                        .buttonStyle(.plain)
+                        .help(showSyncPassphrase ? "隐藏密码" : "显示密码")
+
+                        Button("随机生成") {
+                            syncPassphraseInput = CloudSyncCrypto.generateRecoveryPassphrase()
+                            showSyncPassphrase = true
+                        }
+                        .buttonStyle(MD3TonalButtonStyle())
+
+                        if !syncPassphraseInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Button(copiedPassphraseFeedback ? "已复制" : "复制") {
+                                copyPassphraseToPasteboard(syncPassphraseInput)
+                            }
+                            .buttonStyle(MD3OutlinedButtonStyle())
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        Button(cloudSync.hasExistingRemoteVault ? "解锁并同步" : "保存密码并同步") {
+                            let pass = syncPassphraseInput
+                            cloudSync.savePassphraseAndSync(pass, enableSync: true)
+                            syncPassphraseInput = ""
+                            showSyncPassphrase = false
+                        }
+                        .buttonStyle(MD3FilledButtonStyle())
+                        .disabled(syncPassphraseInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                        if cloudSync.hasSavedPassphrase && !syncPassphraseInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Button("更换云端加密密码") {
+                                let newPass = syncPassphraseInput
+                                cloudSync.rotatePassphrase(to: newPass)
+                                syncPassphraseInput = ""
+                                showSyncPassphrase = false
+                            }
+                            .buttonStyle(MD3OutlinedButtonStyle())
+                        }
+
+                        Spacer()
+
+                        if cloudSync.hasSavedPassphrase {
+                            Button("清除本机钥匙串密码") {
+                                cloudSync.clearSavedPassphrase()
+                            }
+                            .buttonStyle(MD3OutlinedButtonStyle())
+                        }
+                    }
+                }
+            }
+
+            // Card 4: Sync Scope Transparency
+            MD3SettingsCard(title: "同步范围与隐私边界", p: p) {
+                VStack(alignment: .leading, spacing: 8) {
+                    syncScopeRow(
+                        icon: "checkmark.circle.fill",
+                        color: p.success,
+                        title: "端到端加密同步（跨 Mac 自动合并）",
+                        detail: "偏好设置、全局快捷键、外观主题、划词设置、翻译渠道与大模型 / Google API Key、加密常用词与备忘（按条目 ID + 时间戳合并，支持软删除同步）",
+                        p: p
+                    )
+
+                    MD3Divider()
+
+                    syncScopeRow(
+                        icon: "nosign",
+                        color: p.onSurfaceMuted,
+                        title: "仅保留本机（绝不上传同步）",
+                        detail: "按应用自动切换输入法规则、剪切板历史与图片、启动器应用使用频率、开机自启状态与本机同步目录路径",
+                        p: p
+                    )
+                }
+            }
+        }
+    }
+
+    private var isCurrentFolderInICloudDrive: Bool {
+        guard let path = cloudSync.currentFolderURL?.path else { return false }
+        return path.contains("/Library/Mobile Documents/com~apple~CloudDocs")
+    }
+
+    private func syncStatusPill(_ p: MD3Palette) -> some View {
+        let dotColor: Color
+        let bgColor: Color
+        switch cloudSync.state {
+        case .disabled:
+            dotColor = p.onSurfaceMuted
+            bgColor = p.surfaceContainer
+        case .needsConfiguration:
+            dotColor = p.warning
+            bgColor = p.surfaceContainer
+        case .syncing:
+            dotColor = p.primary
+            bgColor = p.primaryContainer.opacity(0.65)
+        case .synced:
+            dotColor = p.success
+            bgColor = p.successContainer.opacity(0.7)
+        case .error:
+            dotColor = p.error
+            bgColor = p.error.opacity(0.15)
+        }
+
+        return HStack(spacing: 6) {
+            if cloudSync.state == .syncing {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.75)
+            } else {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 7, height: 7)
+            }
+            Text(cloudSync.state.badgeText)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(dotColor)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Capsule().fill(bgColor))
+    }
+
+    private func syncScopeRow(icon: String, color: Color, title: String, detail: String, p: MD3Palette) -> some View {
+        HStack(alignment: .top, spacing: 9) {
+            Image(systemName: icon)
+                .font(.system(size: 13))
+                .foregroundStyle(color)
+                .padding(.top, 1)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(p.onSurface)
+                Text(detail)
+                    .font(.system(size: 11))
+                    .foregroundStyle(p.onSurfaceMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func pickSyncFolder() {
+        let panel = NSOpenPanel()
+        panel.title = "选择 InvokeCat 云同步目录"
+        panel.message = "可选择 iCloud Drive、坚果云、Dropbox、OneDrive 或 Syncthing 同步目录"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        if let current = cloudSync.currentFolderURL {
+            panel.directoryURL = current
+        } else if cloudSync.isICloudDriveAvailable {
+            panel.directoryURL = CloudSyncFolderEngine.iCloudDriveRootURL()
+        }
+
+        if panel.runModal() == .OK, let url = panel.url {
+            cloudSync.setSyncFolder(url)
+        }
+    }
+
+    private func copyPassphraseToPasteboard(_ passphrase: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        // Mark as concealed/internal so InvokeCat's clipboard history ignores the sync passphrase
+        let item = NSPasteboardItem()
+        item.setString(passphrase, forType: .string)
+        item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        item.setData(Data(), forType: NSPasteboard.PasteboardType("com.invokecat.internal"))
+        pb.writeObjects([item])
+
+        copiedPassphraseFeedback = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+            copiedPassphraseFeedback = false
+        }
+    }
+
+    private static let syncDateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f
+    }()
 
     // MARK: - Helpers
 

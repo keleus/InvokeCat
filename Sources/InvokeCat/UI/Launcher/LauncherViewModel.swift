@@ -734,6 +734,15 @@ final class LauncherViewModel: ObservableObject {
         let inputSourceKeywords = ["输入法", "默认输入法", "切换输入法", "ime", "input", "inputsource", "inputprimary", "srf", "shurufa"]
         let selectionKeywords = ["划词", "selection", "huaci", "hc"]
         let translationKeywords = ["翻译", "大模型", "llm", "translate", "api", "openai", "deepseek", "fanyi", "fy"]
+        let syncKeywords = ["云同步", "同步", "icloud", "sync", "cloudsync", "yuntongbu", "ytb", "tb"]
+
+        if syncKeywords.contains(where: { $0.contains(lower) || lower.contains($0) }) {
+            return .openSettings(
+                tab: .sync,
+                title: "InvokeCat 端到端加密云同步",
+                subtitle: "通过 iCloud Drive 或自定义目录同步偏好设置与加密常用词"
+            )
+        }
 
         if inputSourceKeywords.contains(where: { $0.contains(lower) || lower.contains($0) }) {
             return .openSettings(

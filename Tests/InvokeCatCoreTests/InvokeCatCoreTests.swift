@@ -495,4 +495,249 @@ final class InvokeCatCoreTests: XCTestCase {
         store.data.setInputSourceRule(bundleID: "com.apple.Safari", sourceID: nil)
         XCTAssertEqual(store.data.targetInputSourceID(for: "com.apple.Safari"), "com.tencent.inputmethod.wetype.pinyin")
     }
+
+    // MARK: - Cloud Sync E2EE, Selective Settings & Merge Tests
+
+    func testCloudSyncE2EEZeroPlaintextAndWrongPassphraseProtection() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("invokecat-sync-e2ee-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let passphrase = CloudSyncCrypto.generateRecoveryPassphrase()
+        XCTAssertTrue(passphrase.hasPrefix("CAT-"))
+
+        var settingsA = AppSettingsData()
+        let secretLLMKey = "sk-deepseek-ultra-secret-4242"
+        let secretGoogleKey = "AIzaSySecretGoogleKey999"
+        settingsA.googleOfficialAPIKey = secretGoogleKey
+        settingsA.llmChannels = [
+            LLMChannelConfig(
+                name: "DeepSeek",
+                isEnabled: true,
+                baseURL: "https://api.deepseek.com/v1",
+                apiKey: secretLLMKey,
+                model: "deepseek-chat"
+            )
+        ]
+
+        let secretSnippetContent = "6225-8801-9988-7766"
+        let snippet = SnippetItem(
+            title: "银行卡号",
+            keyword: "card",
+            content: secretSnippetContent,
+            isSensitive: true,
+            isPinned: true,
+            useCount: 3,
+            updatedAt: Date(timeIntervalSince1970: 1_750_000_000)
+        )
+
+        let payloadA = CloudSyncPayload(
+            settings: settingsA.extractSyncableSettings(),
+            settingsUpdatedAt: Date(timeIntervalSince1970: 1_750_000_000),
+            snippets: [snippet],
+            deletedSnippetTombstones: [:]
+        )
+
+        let resA = try CloudSyncFolderEngine.synchronize(
+            folderURL: tmpDir,
+            passphrase: passphrase,
+            deviceID: "mac-a",
+            deviceName: "MacBook Pro A",
+            localPayload: payloadA,
+            iterations: 20_000
+        )
+        XCTAssertTrue(resA.wroteRemoteVault)
+        XCTAssertTrue(CloudSyncFolderEngine.hasExistingRemoteVault(in: tmpDir))
+
+        // Verify ZERO plaintext secrets on disk in invokecat-sync.vault
+        let vaultURL = CloudSyncFolderEngine.canonicalVaultURL(in: tmpDir)
+        let rawVault = try Data(contentsOf: vaultURL)
+        let rawText = String(data: rawVault, encoding: .utf8) ?? ""
+        XCTAssertFalse(rawText.contains(secretLLMKey))
+        XCTAssertFalse(rawText.contains(secretGoogleKey))
+        XCTAssertFalse(rawText.contains(secretSnippetContent))
+        XCTAssertFalse(rawText.contains("银行卡号"))
+
+        // Wrong passphrase must fail safely and NOT overwrite remote vault
+        let emptyPayloadB = CloudSyncPayload(
+            settings: AppSettingsData().extractSyncableSettings(),
+            settingsUpdatedAt: .distantPast,
+            snippets: [],
+            deletedSnippetTombstones: [:]
+        )
+        XCTAssertThrowsError(
+            try CloudSyncFolderEngine.synchronize(
+                folderURL: tmpDir,
+                passphrase: "wrong-passphrase",
+                deviceID: "mac-b",
+                deviceName: "Mac mini B",
+                localPayload: emptyPayloadB,
+                iterations: 20_000
+            )
+        ) { error in
+            XCTAssertEqual(error as? CloudSyncError, .invalidPassphraseOrCorrupted)
+        }
+        XCTAssertEqual(try Data(contentsOf: vaultURL), rawVault)
+
+        // Correct passphrase on Mac B cleanly decrypts and adopts Mac A's data
+        let resB = try CloudSyncFolderEngine.synchronize(
+            folderURL: tmpDir,
+            passphrase: passphrase,
+            deviceID: "mac-b",
+            deviceName: "Mac mini B",
+            localPayload: emptyPayloadB,
+            iterations: 20_000
+        )
+        XCTAssertTrue(resB.localSettingsChanged)
+        XCTAssertTrue(resB.localSnippetsChanged)
+        XCTAssertFalse(resB.wroteRemoteVault)
+        XCTAssertEqual(resB.mergedPayload.settings.googleOfficialAPIKey, secretGoogleKey)
+        XCTAssertEqual(resB.mergedPayload.settings.llmChannels.first?.apiKey, secretLLMKey)
+        XCTAssertEqual(resB.mergedPayload.snippets.first?.content, secretSnippetContent)
+    }
+
+    func testCloudSyncExcludesInputSourceRulesAndTracksSyncableChangesOnly() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("invokecat-sync-scope-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let storeB = AppSettingsStore(
+            fileURL: tmpDir.appendingPathComponent("settingsB.json"),
+            legacyInputPrimaryDefaults: nil
+        )
+        var syncTriggerCount = 0
+        storeB.onSyncableSettingsChanged = { syncTriggerCount += 1 }
+
+        // Changing input source rules MUST NOT trigger cloud sync or bump syncableSettingsUpdatedAt
+        storeB.data.inputSourceSwitchingEnabled = false
+        storeB.data.setInputSourceRule(bundleID: "com.apple.Terminal", sourceID: "com.apple.keylayout.ABC")
+        storeB.data.defaultInputSourceID = "com.apple.inputmethod.SCIM.ITABC"
+        storeB.data.cloudSyncFolderPath = "/Users/demo/iCloud/InvokeCat"
+        XCTAssertEqual(syncTriggerCount, 0)
+        XCTAssertEqual(storeB.data.resolvedSyncableSettingsUpdatedAt, .distantPast)
+
+        // Changing a syncable setting DOES trigger sync callback
+        storeB.data.targetLanguageOverride = "en"
+        XCTAssertEqual(syncTriggerCount, 1)
+        XCTAssertGreaterThan(storeB.data.resolvedSyncableSettingsUpdatedAt, .distantPast)
+
+        // Applying remote syncable settings from Mac A must NOT touch Mac B's input source rules or local sync path
+        var remoteData = AppSettingsData()
+        remoteData.targetLanguageOverride = "ja"
+        remoteData.surfaceStyle = .liquidGlass
+        remoteData.inputSourceSwitchingEnabled = true
+        remoteData.setInputSourceRule(bundleID: "com.apple.Terminal", sourceID: "com.other.ime")
+        remoteData.defaultInputSourceID = "com.other.default"
+
+        let futureDate = Date().addingTimeInterval(60)
+        storeB.applyRemoteSyncableSettings(remoteData.extractSyncableSettings(), updatedAt: futureDate)
+
+        // Syncable fields updated
+        XCTAssertEqual(storeB.data.targetLanguageOverride, "ja")
+        XCTAssertEqual(storeB.data.resolvedSurfaceStyle, .liquidGlass)
+        // Applying remote settings must NOT fire onSyncableSettingsChanged loop
+        XCTAssertEqual(syncTriggerCount, 1)
+        // Local-only input source rules & sync folder path remain completely intact!
+        XCTAssertEqual(storeB.data.inputSourceSwitchingEnabled, false)
+        XCTAssertEqual(storeB.data.resolvedInputSourceRules["com.apple.Terminal"], "com.apple.keylayout.ABC")
+        XCTAssertEqual(storeB.data.defaultInputSourceID, "com.apple.inputmethod.SCIM.ITABC")
+        XCTAssertEqual(storeB.data.cloudSyncFolderPath, "/Users/demo/iCloud/InvokeCat")
+    }
+
+    func testCloudSyncSnippetPerItemMergeTombstonesAndConflictCopyConsolidation() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("invokecat-sync-merge-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let t0 = Date(timeIntervalSince1970: 1_750_000_000)
+        let t1 = t0.addingTimeInterval(100)
+        let t2 = t0.addingTimeInterval(200)
+        let passphrase = "sync-merge-secret-pass"
+
+        let sharedEditID = UUID()
+        let deletedOnAID = UUID()
+        let onlyOnAID = UUID()
+        let onlyOnBID = UUID()
+
+        // Mac A: edits sharedEditID at t1, deletes deletedOnAID at t2, adds onlyOnAID at t1
+        let payloadA = CloudSyncPayload(
+            settings: AppSettingsData().extractSyncableSettings(),
+            settingsUpdatedAt: t1,
+            snippets: [
+                SnippetItem(id: sharedEditID, title: "Shared", keyword: "sh", content: "old-on-A", isSensitive: false, isPinned: false, useCount: 5, updatedAt: t1),
+                SnippetItem(id: onlyOnAID, title: "From A", keyword: "fa", content: "hello-A", isSensitive: false, updatedAt: t1)
+            ],
+            deletedSnippetTombstones: [deletedOnAID: t2]
+        )
+
+        // Mac B: edits sharedEditID at t2 (newer!), still has deletedOnAID from t0 (older than A's deletion!), adds onlyOnBID at t1
+        let payloadB = CloudSyncPayload(
+            settings: AppSettingsData().extractSyncableSettings(),
+            settingsUpdatedAt: t0,
+            snippets: [
+                SnippetItem(id: sharedEditID, title: "Shared", keyword: "sh", content: "newer-on-B", isSensitive: false, isPinned: true, useCount: 2, updatedAt: t2),
+                SnippetItem(id: deletedOnAID, title: "To Delete", keyword: "del", content: "stale", isSensitive: false, updatedAt: t0),
+                SnippetItem(id: onlyOnBID, title: "From B", keyword: "fb", content: "hello-B", isSensitive: false, updatedAt: t1)
+            ],
+            deletedSnippetTombstones: [:]
+        )
+
+        // Simulate an iCloud Drive conflict copy ("invokecat-sync 2.vault") containing payloadB alongside canonical payloadA
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        let envA = try CloudSyncCrypto.encryptPayload(payloadA, passphrase: passphrase, deviceID: "mac-a", deviceName: "Mac A", iterations: 20_000, now: t2)
+        let envB = try CloudSyncCrypto.encryptPayload(payloadB, passphrase: passphrase, deviceID: "mac-b", deviceName: "Mac B", iterations: 20_000, now: t2)
+        let canonicalURL = CloudSyncFolderEngine.canonicalVaultURL(in: tmpDir)
+        let conflictURL = tmpDir.appendingPathComponent("invokecat-sync 2.vault")
+        try enc.encode(envA).write(to: canonicalURL)
+        try enc.encode(envB).write(to: conflictURL)
+
+        // Synchronizing consolidates both vaults, merges per item, honors deletion tombstone, and cleans up conflict copy
+        let result = try CloudSyncFolderEngine.synchronize(
+            folderURL: tmpDir,
+            passphrase: passphrase,
+            deviceID: "mac-a",
+            deviceName: "Mac A",
+            localPayload: payloadA,
+            iterations: 20_000,
+            now: t2
+        )
+
+        XCTAssertEqual(result.mergedConflictFileCount, 1)
+        XCTAssertTrue(result.wroteRemoteVault)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: conflictURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: canonicalURL.path))
+
+        let mergedByID = Dictionary(uniqueKeysWithValues: result.mergedPayload.snippets.map { ($0.id, $0) })
+        XCTAssertEqual(mergedByID.count, 3)
+        XCTAssertEqual(mergedByID[sharedEditID]?.content, "newer-on-B")
+        XCTAssertEqual(mergedByID[sharedEditID]?.isPinned, true)
+        XCTAssertEqual(mergedByID[sharedEditID]?.useCount, 5) // Preserves max useCount across devices
+        XCTAssertEqual(mergedByID[onlyOnAID]?.content, "hello-A")
+        XCTAssertEqual(mergedByID[onlyOnBID]?.content, "hello-B")
+        XCTAssertNil(mergedByID[deletedOnAID]) // Deleted on A at t2 > B's t0 -> stays deleted!
+        XCTAssertEqual(result.mergedPayload.deletedSnippetTombstones[deletedOnAID], t2)
+    }
+
+    func testSnippetStoreTombstonePersistenceAcrossReloads() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("invokecat-tombstone-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let vaultURL = tmpDir.appendingPathComponent("snippets.vault")
+        let saltURL = tmpDir.appendingPathComponent("vault.salt")
+
+        let store1 = SnippetStore(vaultURL: vaultURL, saltURL: saltURL, deviceSecretOverride: "device-A:user")
+        let keep = store1.add(title: "保留", content: "keep-value")
+        let remove = store1.add(title: "删除", content: "remove-value")
+        store1.delete(remove)
+
+        XCTAssertEqual(store1.items.map(\.id), [keep.id])
+        XCTAssertNotNil(store1.deletedTombstones[remove.id])
+
+        // Reload from encrypted disk vault -> tombstone survives reload
+        let store2 = SnippetStore(vaultURL: vaultURL, saltURL: saltURL, deviceSecretOverride: "device-A:user")
+        XCTAssertEqual(store2.items.map(\.id), [keep.id])
+        XCTAssertNotNil(store2.deletedTombstones[remove.id])
+    }
 }

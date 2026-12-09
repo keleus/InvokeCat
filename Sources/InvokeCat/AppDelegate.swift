@@ -42,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ClipboardManager.shared.startMonitoring()
         MouseSelectionMonitor.shared.start()
         InputSourceManager.shared.start()
+        CloudSyncManager.shared.start()
 
         // Show first-launch Accessibility onboarding wizard when not yet trusted
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
@@ -59,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ClipboardManager.shared.stopMonitoring()
         MouseSelectionMonitor.shared.stop()
         InputSourceManager.shared.stop()
+        CloudSyncManager.shared.stop()
     }
 
     func applicationDidResignActive(_ notification: Notification) {
@@ -84,6 +86,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         SettingsWindowController.shared.onHotKeysChanged = { [weak self] in
+            self?.registerHotKeys()
+        }
+
+        CloudSyncManager.shared.onRemoteSettingsApplied = { [weak self] in
             self?.registerHotKeys()
         }
 
