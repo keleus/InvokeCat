@@ -73,36 +73,83 @@ public struct SnippetItem: Identifiable, Codable, Equatable, Hashable, Sendable 
         return "\(prefix)••••••••\(suffix)"
     }
 
-    /// Computes fuzzy/pinyin relevance score against `query`, or nil if it doesn't match.
+    /// Computes strict contiguous + Chinese Pinyin/initials relevance score against `query`,
+    /// or nil if it doesn't match. Never performs non-contiguous (gap/subsequence) matching.
+    /// Priority: exact/prefix trigger keyword > direct contiguous title & content > Pinyin & initials.
     public func matchScore(for query: String) -> Int? {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return nil }
-        let lowerQ = q.lowercased()
 
-        let trimmedKw = keyword.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if !trimmedKw.isEmpty {
-            if trimmedKw == lowerQ { return 1200 }
-            if trimmedKw.hasPrefix(lowerQ) { return 950 }
+        if let wholeScore = singleTokenScore(for: q) {
+            return wholeScore
         }
 
-        let titlePinyin = FuzzyMatcher.pinyinForms(for: title)
-        let candidates: [(String, Int)] = [
-            (keyword, 80),
-            (title, 50),
-            (titlePinyin.full, 20),
-            (titlePinyin.initials, 30),
-            (isSensitive ? "" : content, -80)
-        ]
+        // Support space-separated multi-keyword AND search (each token must still match contiguously)
+        let tokens = q.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard tokens.count > 1 else { return nil }
 
+        var total = 0
+        for token in tokens {
+            guard let tokenScore = singleTokenScore(for: token) else {
+                return nil
+            }
+            total += tokenScore
+        }
+        return max(1, (total / tokens.count) - 100)
+    }
+
+    private func singleTokenScore(for q: String) -> Int? {
+        let lowerQ = q.lowercased()
         var best: Int?
-        for (candidate, bonus) in candidates where !candidate.isEmpty {
-            if let s = FuzzyMatcher.score(query: q, candidate: candidate) {
-                let adjusted = s + bonus
-                if best == nil || adjusted > best! {
-                    best = adjusted
+
+        func consider(_ score: Int?) {
+            guard let s = score else { return }
+            if best == nil || s > best! {
+                best = s
+            }
+        }
+
+        // 1. Trigger keyword (strictly contiguous + Pinyin if Chinese)
+        let trimmedKw = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedKw.isEmpty {
+            let lowerKw = trimmedKw.lowercased()
+            if lowerKw == lowerQ {
+                return 1250
+            }
+            if lowerKw.hasPrefix(lowerQ) {
+                consider(1050)
+            } else if let direct = FuzzyMatcher.contiguousScore(query: q, candidate: trimmedKw) {
+                consider(direct + 60)
+            }
+            if let py = FuzzyMatcher.pinyinMatchScore(query: q, candidate: trimmedKw) {
+                consider(py + 50)
+            }
+        }
+
+        // 2. Title: direct contiguous match first, then contiguous Pinyin / initials
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTitle.isEmpty {
+            if let direct = FuzzyMatcher.contiguousScore(query: q, candidate: trimmedTitle) {
+                consider(direct + 80)
+            }
+            if let py = FuzzyMatcher.pinyinMatchScore(query: q, candidate: trimmedTitle) {
+                consider(py + 20)
+            }
+        }
+
+        // 3. Non-sensitive Content: direct contiguous match first, then contiguous Pinyin / initials
+        if !isSensitive {
+            let trimmedContent = content.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedContent.isEmpty {
+                if let direct = FuzzyMatcher.contiguousScore(query: q, candidate: trimmedContent) {
+                    consider(direct + 50)
+                }
+                if let py = FuzzyMatcher.pinyinMatchScore(query: q, candidate: trimmedContent) {
+                    consider(py - 20)
                 }
             }
         }
+
         return best
     }
 }
@@ -187,7 +234,7 @@ public final class SnippetStore: ObservableObject {
         var scored: [(SnippetItem, Int)] = []
         for item in items {
             if let score = item.matchScore(for: trimmed) {
-                let usageBoost = min(120, item.useCount * 12) + (item.isPinned ? 60 : 0)
+                let usageBoost = min(80, item.useCount * 8) + (item.isPinned ? 40 : 0)
                 scored.append((item, score + usageBoost))
             }
         }

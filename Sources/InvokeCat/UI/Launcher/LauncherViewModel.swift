@@ -162,7 +162,6 @@ final class LauncherViewModel: ObservableObject {
 
         var items: [LauncherResultItem] = []
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmed.lowercased()
         let now = Date()
         let usage = LauncherUsageStore.shared
 
@@ -329,7 +328,7 @@ final class LauncherViewModel: ObservableObject {
         if directCN == nil,
            let score = bestKeywordScore(
                query: trimmed,
-               candidates: ["大写数字", "大写", "转大写", "金额", "人民币", "dx", "dxsz", "daxie", "daxieshuzi", "rmb", "shuzi"]
+               candidates: ["大写数字", "大写", "转大写", "金额", "人民币", "rmb", "numeral"]
            ) {
             let item: LauncherResultItem = .openChineseNumeral
             launchCandidates.append((item, "大写数字", score + usage.searchBoost(for: item.id, now: now), usage.frecencyScore(for: item.id, now: now)))
@@ -337,7 +336,7 @@ final class LauncherViewModel: ObservableObject {
 
         if let score = bestKeywordScore(
             query: trimmed,
-            candidates: ["剪切板历史", "剪切板", "剪贴板", "历史", "cb", "clip", "clipboard", "jqb", "jianqieban"]
+            candidates: ["剪切板历史", "剪切板", "剪贴板历史", "剪贴板", "历史", "cb", "clip", "clipboard"]
         ) {
             let item: LauncherResultItem = .openClipboard
             launchCandidates.append((item, "剪切板历史", score + usage.searchBoost(for: item.id, now: now), usage.frecencyScore(for: item.id, now: now)))
@@ -345,7 +344,7 @@ final class LauncherViewModel: ObservableObject {
 
         if let score = bestKeywordScore(
             query: trimmed,
-            candidates: ["常用词与备忘", "常用词", "常用语", "备忘", "银行卡", "卡号", "密码", "密钥", "cy", "cyc", "bw", "snippet", "snippets", "memo", "vault", "card", "key", "changyongci"]
+            candidates: ["常用词与备忘", "常用词", "常用语", "备忘录", "备忘", "银行卡", "卡号", "密码", "密钥", "snippet", "snippets", "memo", "vault", "card", "key"]
         ) {
             let item: LauncherResultItem = .openSnippets
             launchCandidates.append((item, "常用词与备忘", score + usage.searchBoost(for: item.id, now: now), usage.frecencyScore(for: item.id, now: now)))
@@ -353,16 +352,17 @@ final class LauncherViewModel: ObservableObject {
 
         if let score = bestKeywordScore(
             query: trimmed,
-            candidates: ["清洁模式", "清洁", "锁屏", "锁键盘", "擦键盘", "清灰", "clean", "cleanmode", "lock", "qj", "qjms", "qingjie"]
+            candidates: ["清洁模式", "清洁", "锁屏", "锁键盘", "擦键盘", "清灰", "clean", "cleanmode", "lock"]
         ) {
             let item: LauncherResultItem = .enterCleanMode
             launchCandidates.append((item, "清洁模式", score + usage.searchBoost(for: item.id, now: now), usage.frecencyScore(for: item.id, now: now)))
         }
 
-        if let settingsItem = matchedSettingsItem(for: lower),
-           case .openSettings(_, let title, _) = settingsItem {
-            let baseScore = bestKeywordScore(query: trimmed, candidates: [title, "设置", "偏好设置", "settings", "pref", "sz"]) ?? 520
-            launchCandidates.append((settingsItem, title, baseScore + usage.searchBoost(for: settingsItem.id, now: now), usage.frecencyScore(for: settingsItem.id, now: now)))
+        if let matched = matchedSettingsItem(for: trimmed) {
+            let settingsItem = matched.item
+            if case .openSettings(_, let title, _) = settingsItem {
+                launchCandidates.append((settingsItem, title, matched.score + usage.searchBoost(for: settingsItem.id, now: now), usage.frecencyScore(for: settingsItem.id, now: now)))
+            }
         }
 
         for appMatch in AppSearchService.shared.searchWithScores(query: trimmed) {
@@ -389,7 +389,7 @@ final class LauncherViewModel: ObservableObject {
     private func bestKeywordScore(query: String, candidates: [String]) -> Int? {
         var best: Int?
         for candidate in candidates {
-            if let s = FuzzyMatcher.score(query: query, candidate: candidate) {
+            if let s = FuzzyMatcher.matchScore(query: query, candidate: candidate, allowSubsequence: false) {
                 if best == nil || s > best! {
                     best = s
                 }
@@ -435,7 +435,9 @@ final class LauncherViewModel: ObservableObject {
             ]
             return options
                 .filter { opt in
-                    partial.isEmpty || opt.aliases.contains(where: { $0.contains(partial) })
+                    partial.isEmpty || opt.aliases.contains(where: {
+                        $0.contains(partial) || PinyinEngine.matchesContiguously(query: partial, in: $0)
+                    })
                 }
                 .map { opt in
                     ClipboardFilterSuggestion(
@@ -449,12 +451,14 @@ final class LauncherViewModel: ObservableObject {
 
         case .pin:
             let options: [(value: String, label: String, aliases: [String])] = [
-                ("true", "已置顶", ["true", "yes", "1", "是", "置顶"]),
-                ("false", "未置顶", ["false", "no", "0", "否"])
+                ("true", "已置顶", ["true", "yes", "1", "是", "置顶", "已置顶"]),
+                ("false", "未置顶", ["false", "no", "0", "否", "未置顶"])
             ]
             return options
                 .filter { opt in
-                    partial.isEmpty || opt.aliases.contains(where: { $0.contains(partial) })
+                    partial.isEmpty || opt.aliases.contains(where: {
+                        $0.contains(partial) || PinyinEngine.matchesContiguously(query: partial, in: $0)
+                    })
                 }
                 .map { opt in
                     ClipboardFilterSuggestion(
@@ -475,7 +479,9 @@ final class LauncherViewModel: ObservableObject {
             ]
             return options
                 .filter { opt in
-                    partial.isEmpty || opt.aliases.contains(where: { $0.contains(partial) })
+                    partial.isEmpty || opt.aliases.contains(where: {
+                        $0.contains(partial) || PinyinEngine.matchesContiguously(query: partial, in: $0)
+                    })
                 }
                 .map { opt in
                     ClipboardFilterSuggestion(
@@ -743,60 +749,80 @@ final class LauncherViewModel: ObservableObject {
         return nil
     }
 
-    private func matchedSettingsItem(for lower: String) -> LauncherResultItem? {
-        guard !lower.isEmpty else { return nil }
+    private func matchedSettingsItem(for query: String) -> (item: LauncherResultItem, score: Int)? {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
 
-        let generalKeywords = ["settings", "setting", "preferences", "pref", "config", "hotkey", "shortcut", "设置", "偏好设置", "快捷键", "热键", "shezhi", "sz", "kuaijiejian", "kjj"]
-        let inputSourceKeywords = ["输入法", "默认输入法", "切换输入法", "ime", "input", "inputsource", "inputprimary", "srf", "shurufa"]
-        let cleanModeKeywords = ["清洁模式设置", "清洁设置", "清洁模式", "cleanmode", "cleanmodesettings", "cleansettings"]
-        let selectionKeywords = ["划词", "selection", "huaci", "hc"]
-        let translationKeywords = ["翻译", "大模型", "llm", "translate", "api", "openai", "deepseek", "fanyi", "fy"]
-        let syncKeywords = ["云同步", "同步", "icloud", "sync", "cloudsync", "yuntongbu", "ytb", "tb"]
+        let entries: [(item: LauncherResultItem, keywords: [String])] = [
+            (
+                .openSettings(
+                    tab: .sync,
+                    title: "InvokeCat 端到端加密云同步",
+                    subtitle: "通过 iCloud Drive 或自定义目录同步偏好设置与加密常用词"
+                ),
+                ["云同步", "同步", "端到端加密云同步", "icloud", "sync", "cloudsync"]
+            ),
+            (
+                .openSettings(
+                    tab: .cleanMode,
+                    title: "InvokeCat 清洁模式设置",
+                    subtitle: "独立清洁模式入口、权限状态与退出说明"
+                ),
+                ["清洁模式设置", "清洁设置", "清洁模式", "cleanmode", "cleanmodesettings", "cleansettings"]
+            ),
+            (
+                .openSettings(
+                    tab: .inputSource,
+                    title: "InvokeCat 输入法设置",
+                    subtitle: "配置按应用自动切换输入法规则与默认输入法"
+                ),
+                ["输入法", "输入法设置", "默认输入法", "切换输入法", "ime", "input", "inputsource", "inputprimary"]
+            ),
+            (
+                .openSettings(
+                    tab: .selection,
+                    title: "InvokeCat 划词设置",
+                    subtitle: "配置鼠标划词开关、弹出样式（智能展开 / 小气泡）与排除应用"
+                ),
+                ["划词", "划词设置", "鼠标划词", "selection"]
+            ),
+            (
+                .openSettings(
+                    tab: .translation,
+                    title: "InvokeCat 翻译渠道设置",
+                    subtitle: "配置系统词典、Google 翻译与 OpenAI 兼容大模型 API"
+                ),
+                ["翻译", "翻译渠道设置", "大模型", "词典", "llm", "translate", "api", "openai", "deepseek"]
+            ),
+            (
+                .openSettings(
+                    tab: .general,
+                    title: "InvokeCat 偏好设置与快捷键",
+                    subtitle: "修改全局快捷键、辅助功能权限、开机启动与目标语言 (⌘,)"
+                ),
+                ["设置", "偏好设置", "快捷键", "热键", "settings", "setting", "preferences", "pref", "config", "hotkey", "shortcut"]
+            )
+        ]
 
-        if syncKeywords.contains(where: { $0.contains(lower) || lower.contains($0) }) {
-            return .openSettings(
-                tab: .sync,
-                title: "InvokeCat 端到端加密云同步",
-                subtitle: "通过 iCloud Drive 或自定义目录同步偏好设置与加密常用词"
-            )
+        var best: (item: LauncherResultItem, score: Int)?
+        for entry in entries {
+            for kw in entry.keywords {
+                // Avoid single-character mid-word ASCII hits (e.g. "u" matching "cloudsync")
+                if let direct = FuzzyMatcher.contiguousScore(query: trimmed, candidate: kw) {
+                    if trimmed.count == 1 && !kw.lowercased().hasPrefix(trimmed.lowercased()) {
+                        continue
+                    }
+                    if best == nil || direct > best!.score {
+                        best = (entry.item, direct)
+                    }
+                }
+                if let py = FuzzyMatcher.pinyinMatchScore(query: trimmed, candidate: kw) {
+                    if best == nil || py > best!.score {
+                        best = (entry.item, py)
+                    }
+                }
+            }
         }
-
-        if cleanModeKeywords.contains(where: { $0.contains(lower) || lower.contains($0) }) {
-            return .openSettings(
-                tab: .cleanMode,
-                title: "InvokeCat 清洁模式设置",
-                subtitle: "独立清洁模式入口、权限状态与退出说明"
-            )
-        }
-
-        if inputSourceKeywords.contains(where: { $0.contains(lower) || lower.contains($0) }) {
-            return .openSettings(
-                tab: .inputSource,
-                title: "InvokeCat 输入法设置",
-                subtitle: "配置按应用自动切换输入法规则与默认输入法"
-            )
-        }
-        if selectionKeywords.contains(where: { $0.contains(lower) || lower.contains($0) }) {
-            return .openSettings(
-                tab: .selection,
-                title: "InvokeCat 划词设置",
-                subtitle: "配置鼠标划词开关、弹出样式（智能展开 / 小气泡）与排除应用"
-            )
-        }
-        if translationKeywords.contains(where: { $0.contains(lower) || lower.contains($0) }) {
-            return .openSettings(
-                tab: .translation,
-                title: "InvokeCat 翻译渠道设置",
-                subtitle: "配置系统词典、Google 翻译与 OpenAI 兼容大模型 API"
-            )
-        }
-        if generalKeywords.contains(where: { $0.contains(lower) || lower.contains($0) }) {
-            return .openSettings(
-                tab: .general,
-                title: "InvokeCat 偏好设置与快捷键",
-                subtitle: "修改全局快捷键、辅助功能权限、开机启动与目标语言 (⌘,)"
-            )
-        }
-        return nil
+        return best
     }
 }

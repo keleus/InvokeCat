@@ -8,6 +8,7 @@ struct AppEntry: Identifiable, Hashable {
     let localizedName: String
     let bundleID: String
     let path: String
+    let pinyinIndex: PinyinIndex
     let pinyinFull: String
     let pinyinInitials: String
     let acronym: String
@@ -49,22 +50,45 @@ final class AppSearchService: ObservableObject {
         for app in apps {
             var best: Int?
 
-            let candidates = [
-                app.displayName,
-                app.name,
-                app.acronym,
-                app.pinyinFull,
-                app.pinyinInitials,
-                app.bundleID
-            ]
+            func consider(_ score: Int?) {
+                guard let s = score else { return }
+                if best == nil || s > best! {
+                    best = s
+                }
+            }
 
-            for (idx, candidate) in candidates.enumerated() where !candidate.isEmpty {
-                if let s = FuzzyMatcher.score(query: trimmed, candidate: candidate) {
-                    // Slight preference for primary name over bundleID
-                    let adjusted = idx == 5 ? s - 120 : s
-                    if best == nil || adjusted > best! {
-                        best = adjusted
-                    }
+            // 1. Direct contiguous match on localized display name & raw app name
+            consider(FuzzyMatcher.contiguousScore(query: trimmed, candidate: app.displayName))
+            if app.name != app.displayName {
+                consider(FuzzyMatcher.contiguousScore(query: trimmed, candidate: app.name))
+            }
+
+            // 2. Contiguous Chinese Pinyin / initials / hybrid match (polyphone & ü/v aware)
+            if app.pinyinIndex.hasCJK {
+                consider(PinyinEngine.match(query: trimmed, in: app.pinyinIndex)?.score)
+            }
+
+            // 3. English acronym (e.g. "vsc" -> "Visual Studio Code")
+            if !app.acronym.isEmpty {
+                if let acronymScore = FuzzyMatcher.contiguousScore(query: trimmed, candidate: app.acronym) {
+                    consider(acronymScore - 150)
+                }
+            }
+
+            // 4. Contiguous-only bundle ID match (avoid noisy subsequence matches on bundle IDs)
+            if !app.bundleID.isEmpty,
+               let bundleScore = FuzzyMatcher.contiguousScore(query: trimmed, candidate: app.bundleID) {
+                consider(bundleScore - 180)
+            }
+
+            // 5. Fallback: English subsequence match on display/raw name only (e.g. "sfr" -> "Safari")
+            if best == nil {
+                if let sub = FuzzyMatcher.score(query: trimmed, candidate: app.displayName) {
+                    consider(sub)
+                }
+                if app.name != app.displayName,
+                   let sub = FuzzyMatcher.score(query: trimmed, candidate: app.name) {
+                    consider(sub)
                 }
             }
 
@@ -158,7 +182,7 @@ final class AppSearchService: ObservableObject {
                         .replacingOccurrences(of: ".app", with: "")
                     let bundle = Bundle(path: fullPath)
                     let bundleID = bundle?.bundleIdentifier ?? ""
-                    let pinyin = FuzzyMatcher.pinyinForms(for: displayName)
+                    let pinyinIndex = PinyinIndex(text: displayName)
                     let acronym = FuzzyMatcher.acronym(for: rawName)
 
                     results.append(AppEntry(
@@ -167,8 +191,9 @@ final class AppSearchService: ObservableObject {
                         localizedName: displayName,
                         bundleID: bundleID,
                         path: fullPath,
-                        pinyinFull: pinyin.full,
-                        pinyinInitials: pinyin.initials,
+                        pinyinIndex: pinyinIndex,
+                        pinyinFull: pinyinIndex.fullPinyin,
+                        pinyinInitials: pinyinIndex.initials,
                         acronym: acronym
                     ))
                 } else if depth < 2 {
@@ -188,15 +213,16 @@ final class AppSearchService: ObservableObject {
         let finderPath = "/System/Library/CoreServices/Finder.app"
         if !seenPaths.contains(finderPath), fm.fileExists(atPath: finderPath) {
             let displayName = fm.displayName(atPath: finderPath).replacingOccurrences(of: ".app", with: "")
-            let pinyin = FuzzyMatcher.pinyinForms(for: displayName)
+            let pinyinIndex = PinyinIndex(text: displayName)
             results.append(AppEntry(
                 id: finderPath,
                 name: "Finder",
                 localizedName: displayName,
                 bundleID: "com.apple.finder",
                 path: finderPath,
-                pinyinFull: pinyin.full,
-                pinyinInitials: pinyin.initials,
+                pinyinIndex: pinyinIndex,
+                pinyinFull: pinyinIndex.fullPinyin,
+                pinyinInitials: pinyinIndex.initials,
                 acronym: "f"
             ))
         }

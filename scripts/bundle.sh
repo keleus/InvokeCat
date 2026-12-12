@@ -74,9 +74,9 @@ case "$ARCH_MODE" in
 esac
 
 echo "==> Building $APP_NAME ($BUILD_CONFIG, arch: $ARCH_MODE)..."
-swift build -c "$BUILD_CONFIG" "${ARCH_FLAGS[@]}" "${EXTRA_FLAGS[@]}"
+swift build -c "$BUILD_CONFIG" ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"}
 
-BIN_DIR="$(swift build -c "$BUILD_CONFIG" "${ARCH_FLAGS[@]}" "${EXTRA_FLAGS[@]}" --show-bin-path)"
+BIN_DIR="$(swift build -c "$BUILD_CONFIG" ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"} --show-bin-path)"
 BIN_PATH="$BIN_DIR/$APP_NAME"
 
 if [[ ! -f "$BIN_PATH" ]]; then
@@ -117,7 +117,7 @@ if [[ -n "${CLANG_MODULE_CACHE_PATH:-}" ]]; then
   SWIFT_ICON_FLAGS=(-module-cache-path "$CLANG_MODULE_CACHE_PATH")
 fi
 
-swift "${SWIFT_ICON_FLAGS[@]}" - "$ICONSET_DIR" <<'SWIFT'
+swift ${SWIFT_ICON_FLAGS[@]+"${SWIFT_ICON_FLAGS[@]}"} - "$ICONSET_DIR" <<'SWIFT'
 import AppKit
 import ImageIO
 import UniformTypeIdentifiers

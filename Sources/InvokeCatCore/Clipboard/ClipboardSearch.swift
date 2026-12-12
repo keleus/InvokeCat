@@ -200,12 +200,29 @@ public struct ClipboardSearchQuery: Equatable, Sendable {
         }
 
         // 2. Default plain keywords: ONLY search content and corresponding OCR result (AND)
+        // Supports direct contiguous substring AND contiguous Chinese Pinyin / initials matching.
         if !keywords.isEmpty {
-            let content = item.searchableText.lowercased()
+            let rawContent = item.searchableText
+            let contentLower = rawContent.lowercased()
+            var cachedPinyinIndex: PinyinIndex?
+            var didBuildPinyinIndex = false
+
             for keyword in keywords {
-                if !content.contains(keyword.lowercased()) {
-                    return false
+                let kwLower = keyword.lowercased()
+                if contentLower.contains(kwLower) {
+                    continue
                 }
+                if !didBuildPinyinIndex {
+                    didBuildPinyinIndex = true
+                    if PinyinEngine.containsCJK(rawContent) {
+                        cachedPinyinIndex = PinyinIndex(text: rawContent)
+                    }
+                }
+                if let pinyinIndex = cachedPinyinIndex,
+                   PinyinEngine.match(query: keyword, in: pinyinIndex) != nil {
+                    continue
+                }
+                return false
             }
         }
 
@@ -292,7 +309,10 @@ public struct ClipboardSearchQuery: Equatable, Sendable {
             return matchesPin(filter.value, item: item)
         case .ocr:
             guard item.kind == .image, let ocr = item.ocrText, !ocr.isEmpty else { return false }
-            return ocr.lowercased().contains(filter.value.lowercased())
+            if ocr.lowercased().contains(filter.value.lowercased()) {
+                return true
+            }
+            return PinyinEngine.matchesContiguously(query: filter.value, in: ocr)
         case .time:
             return matchesTime(filter.value, item: item, now: now, calendar: calendar)
         }
@@ -316,8 +336,10 @@ public struct ClipboardSearchQuery: Equatable, Sendable {
             if !acronym.isEmpty && acronym.hasPrefix(compactQuery) {
                 return true
             }
-            let pinyin = FuzzyMatcher.pinyinForms(for: appName)
-            if !pinyin.full.isEmpty && (pinyin.full.contains(compactQuery) || pinyin.initials.contains(compactQuery)) {
+            if PinyinEngine.matchesContiguously(query: q, in: appName) {
+                return true
+            }
+            if compactQuery != q && PinyinEngine.matchesContiguously(query: compactQuery, in: appName) {
                 return true
             }
         }

@@ -1101,4 +1101,183 @@ final class InvokeCatCoreTests: XCTestCase {
             digest
         )
     }
+
+    // MARK: - Built-in Pinyin Engine & Search Optimization Tests
+
+    func testBuiltInPinyinEnginePolyphonesInitialsHybridAndNoGapFalsePositives() {
+        // 1. Full pinyin, incremental prefix, and initials
+        for step in ["w", "we", "wei", "weix", "weixi", "weixin", "wx"] {
+            XCTAssertNotNil(PinyinEngine.match(query: step, in: "微信"), "Expected '\(step)' to match '微信'")
+        }
+        let fullScore = PinyinEngine.match(query: "weixin", in: "微信")?.score ?? 0
+        let initialsScore = PinyinEngine.match(query: "wx", in: "微信")?.score ?? 0
+        let subScore = PinyinEngine.match(query: "wx", in: "企业微信")?.score ?? 0
+        XCTAssertGreaterThan(fullScore, initialsScore)
+        XCTAssertGreaterThan(initialsScore, subScore)
+
+        // 2. Polyphones (multi-pronunciation characters)
+        XCTAssertNotNil(PinyinEngine.match(query: "zsyhk", in: "招商银行卡"))
+        XCTAssertNotNil(PinyinEngine.match(query: "yinhang", in: "招商银行卡"))
+        XCTAssertNotNil(PinyinEngine.match(query: "yhk", in: "招商银行卡"))
+        XCTAssertNotNil(PinyinEngine.match(query: "zhaosyhk", in: "招商银行卡"))
+        XCTAssertNotNil(PinyinEngine.match(query: "zsyinhang", in: "招商银行卡"))
+        XCTAssertNotNil(PinyinEngine.match(query: "zhsh", in: "招商银行卡"))
+
+        XCTAssertNotNil(PinyinEngine.match(query: "wyyyy", in: "网易云音乐"))
+        XCTAssertNotNil(PinyinEngine.match(query: "yinyue", in: "网易云音乐"))
+        XCTAssertNotNil(PinyinEngine.match(query: "yy", in: "音乐"))
+        XCTAssertNotNil(PinyinEngine.match(query: "chongqing", in: "重庆"))
+        XCTAssertNotNil(PinyinEngine.match(query: "cq", in: "重庆"))
+        XCTAssertNotNil(PinyinEngine.match(query: "huankuan", in: "还款"))
+        XCTAssertNotNil(PinyinEngine.match(query: "hk", in: "还款"))
+        XCTAssertNotNil(PinyinEngine.match(query: "kuaiji", in: "会计"))
+        XCTAssertNotNil(PinyinEngine.match(query: "kj", in: "会计"))
+        XCTAssertNotNil(PinyinEngine.match(query: "huiji", in: "会计"))
+
+        // 3. ü / v dual variants
+        XCTAssertNotNil(PinyinEngine.match(query: "lvse", in: "绿色"))
+        XCTAssertNotNil(PinyinEngine.match(query: "luse", in: "绿色"))
+        XCTAssertNotNil(PinyinEngine.match(query: "lvxing", in: "旅行"))
+        XCTAssertNotNil(PinyinEngine.match(query: "luxing", in: "旅行"))
+        XCTAssertNotNil(PinyinEngine.match(query: "nver", in: "女儿"))
+        XCTAssertNotNil(PinyinEngine.match(query: "nuer", in: "女儿"))
+
+        // 4. Mixed CJK + ASCII & Traditional Chinese
+        XCTAssertNotNil(PinyinEngine.match(query: "uujsq", in: "UU加速器"))
+        XCTAssertNotNil(PinyinEngine.match(query: "uujiasuqi", in: "UU加速器"))
+        XCTAssertNotNil(PinyinEngine.match(query: "uujsq", in: "UU 加速器"))
+        XCTAssertNotNil(PinyinEngine.match(query: "招商yhk", in: "招商银行卡"))
+        XCTAssertNotNil(PinyinEngine.match(query: "bwl", in: "備忘錄"))
+        XCTAssertNotNil(PinyinEngine.match(query: "beiwanglu", in: "備忘錄"))
+
+        // 5. Rejects non-contiguous (gap) and cross-syllable garbage matches
+        XCTAssertNil(PinyinEngine.match(query: "uu", in: "jen.hushu@gmail.com"))
+        XCTAssertNil(PinyinEngine.match(query: "uu", in: "我的邮箱 jen.hushu@gmail.com"))
+        XCTAssertNil(PinyinEngine.match(query: "zsk", in: "招商银行卡"))
+        XCTAssertNil(PinyinEngine.match(query: "angy", in: "招商银行卡"))
+    }
+
+    func testSnippetSearchRejectsGapMatchingAndPrioritizesContiguousContentAndTitle() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("invokecat-snippet-search-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = SnippetStore(
+            vaultURL: tmpDir.appendingPathComponent("snippets.vault"),
+            saltURL: tmpDir.appendingPathComponent("vault.salt"),
+            deviceSecretOverride: "device-search:user"
+        )
+
+        let emailSnippet = store.add(
+            title: "个人邮箱",
+            keyword: "",
+            content: "jen.hushu@gmail.com",
+            isSensitive: false
+        )
+        let uuTitleSnippet = store.add(
+            title: "UU 加速器账号",
+            keyword: "",
+            content: "gamer_account_01",
+            isSensitive: false
+        )
+        let uuContentSnippet = store.add(
+            title: "测试备用邮箱",
+            keyword: "",
+            content: "uu@example.com",
+            isSensitive: false
+        )
+        let companySnippet = store.add(
+            title: "发票抬头",
+            keyword: "",
+            content: "杭州某某科技有限公司",
+            isSensitive: false
+        )
+        let sensitiveBankSnippet = store.add(
+            title: "招商银行卡",
+            keyword: "cmb",
+            content: "6225880123458842",
+            isSensitive: true
+        )
+
+        // 1. Searching "uu" MUST NOT match "jen.hushu@gmail.com" (no gap/subsequence search)
+        let uuResults = store.search(query: "uu")
+        XCTAssertEqual(uuResults.map(\.id), [uuTitleSnippet.id, uuContentSnippet.id])
+        XCTAssertFalse(uuResults.contains(where: { $0.id == emailSnippet.id }))
+
+        // 2. Contiguous email content search works cleanly
+        XCTAssertEqual(store.search(query: "hushu").first?.id, emailSnippet.id)
+        XCTAssertEqual(store.search(query: "jen.hushu").first?.id, emailSnippet.id)
+
+        // 3. Direct contiguous match outranks Pinyin match
+        let wxContent = store.add(title: "开发备注", content: "wx_bot_token", isSensitive: false)
+        let wxTitlePinyin = store.add(title: "微信支付备注", content: "123456", isSensitive: true)
+        let wxResults = store.search(query: "wx")
+        XCTAssertEqual(wxResults.prefix(2).map(\.id), [wxContent.id, wxTitlePinyin.id])
+
+        // 4. Chinese Pinyin & initials work on both title and non-sensitive content (including polyphones)
+        XCTAssertEqual(store.search(query: "gryx").first?.id, emailSnippet.id)
+        XCTAssertEqual(store.search(query: "gerenyouxiang").first?.id, emailSnippet.id)
+        XCTAssertEqual(store.search(query: "hzmm").first?.id, companySnippet.id)
+        XCTAssertEqual(store.search(query: "hangzhou").first?.id, companySnippet.id)
+        XCTAssertEqual(store.search(query: "fptt").first?.id, companySnippet.id)
+        XCTAssertEqual(store.search(query: "zsyhk").first?.id, sensitiveBankSnippet.id)
+        XCTAssertEqual(store.search(query: "yinhang").first?.id, sensitiveBankSnippet.id)
+
+        // 5. Sensitive snippet content stays hidden from search; non-contiguous pinyin is rejected
+        XCTAssertTrue(store.search(query: "6225").isEmpty)
+        XCTAssertTrue(store.search(query: "zsk").isEmpty)
+
+        // 6. Multi-token contiguous AND search works (e.g. "个人 邮箱")
+        XCTAssertEqual(store.search(query: "个人 邮箱").first?.id, emailSnippet.id)
+        XCTAssertEqual(store.search(query: "fapiao hangzhou").first?.id, companySnippet.id)
+    }
+
+    func testClipboardSearchSupportsChinesePinyinAndInitials() {
+        let now = Date()
+        let emailItem = ClipboardItem(
+            kind: .text,
+            text: "jen.hushu@gmail.com",
+            sourceAppName: "Mail",
+            createdAt: now,
+            contentHash: "c1"
+        )
+        let receiptImage = ClipboardItem(
+            kind: .image,
+            imageFilename: "invoice.png",
+            imageWidth: 1000,
+            imageHeight: 600,
+            ocrText: "增值税电子发票 金额 壹拾元整",
+            sourceAppName: "网易云音乐",
+            sourceAppBundleID: "com.netease.163music",
+            createdAt: now,
+            contentHash: "c2"
+        )
+        let bankNote = ClipboardItem(
+            kind: .text,
+            text: "招商银行绿色通道还款提醒",
+            sourceAppName: "备忘录",
+            sourceAppBundleID: "com.apple.Notes",
+            createdAt: now,
+            contentHash: "c3"
+        )
+        let all = [emailItem, receiptImage, bankNote]
+
+        // 1. Plain Chinese content & OCR support full pinyin and initials
+        XCTAssertEqual(ClipboardSearchQuery.parse("fapiao").filter(all, now: now), [receiptImage])
+        XCTAssertEqual(ClipboardSearchQuery.parse("fp ysyz").filter(all, now: now), [receiptImage])
+        XCTAssertEqual(ClipboardSearchQuery.parse("zzsdzfp").filter(all, now: now), [receiptImage])
+        XCTAssertEqual(ClipboardSearchQuery.parse("zsyh").filter(all, now: now), [bankNote])
+        XCTAssertEqual(ClipboardSearchQuery.parse("lvse huankuan").filter(all, now: now), [bankNote])
+
+        // 2. ocr= and app= filters support Pinyin & polyphones
+        XCTAssertEqual(ClipboardSearchQuery.parse("ocr=fp").filter(all, now: now), [receiptImage])
+        XCTAssertEqual(ClipboardSearchQuery.parse("ocr=yishi").filter(all, now: now), [receiptImage])
+        XCTAssertEqual(ClipboardSearchQuery.parse("app=wyyyy").filter(all, now: now), [receiptImage])
+        XCTAssertEqual(ClipboardSearchQuery.parse("app=yinyue").filter(all, now: now), [receiptImage])
+        XCTAssertEqual(ClipboardSearchQuery.parse("app=bwl").filter(all, now: now), [bankNote])
+
+        // 3. No gap false positives
+        XCTAssertTrue(ClipboardSearchQuery.parse("uu").filter(all, now: now).isEmpty)
+        XCTAssertTrue(ClipboardSearchQuery.parse("zsk").filter(all, now: now).isEmpty)
+    }
 }
