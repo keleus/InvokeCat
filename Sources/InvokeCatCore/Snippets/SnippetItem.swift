@@ -38,6 +38,8 @@ public struct SnippetItem: Identifiable, Codable, Equatable, Hashable, Sendable 
         if isSensitive { return "加密条目" }
         let singleLine = content
             .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
         return singleLine.isEmpty ? "未命名常用词" : String(singleLine.prefix(40))
     }
@@ -201,6 +203,14 @@ public enum SnippetVaultCrypto {
     }
 }
 
+public enum ClipboardToSnippetResult: Equatable, Sendable {
+    case added(SnippetItem)
+    case updatedExisting(SnippetItem)
+    case alreadyExists(SnippetItem)
+    case emptyContent
+    case unsupportedKind(ClipboardItemKind)
+}
+
 private struct SnippetVaultDocument: Codable {
     var items: [SnippetItem]
     var deletedTombstones: [UUID: Date]
@@ -295,6 +305,94 @@ public final class SnippetStore: ObservableObject {
         save()
         onLocalSnippetsChanged?()
         return item
+    }
+
+    /// Finds an existing snippet whose normalized content matches a text clipboard item.
+    public func existingSnippet(matchingClipboardItem item: ClipboardItem) -> SnippetItem? {
+        guard item.kind == .text, let text = item.text else { return nil }
+        let normalized = SnippetItem.normalizedContentForDeduplication(text)
+        guard !normalized.isEmpty else { return nil }
+        return items.first(where: { $0.normalizedContent == normalized })
+    }
+
+    /// Quickly adds a plain-text clipboard item as a snippet/memo without overwriting
+    /// existing duplicates (preserving any existing title, keyword, masking, and pin state).
+    @discardableResult
+    public func addFromClipboard(
+        _ item: ClipboardItem,
+        isSensitive: Bool = false
+    ) -> ClipboardToSnippetResult {
+        guard item.kind == .text else {
+            return .unsupportedKind(item.kind)
+        }
+        let rawText = item.text ?? ""
+        let normalized = SnippetItem.normalizedContentForDeduplication(rawText)
+        guard !normalized.isEmpty else {
+            return .emptyContent
+        }
+        if let existing = items.first(where: { $0.normalizedContent == normalized }) {
+            return .alreadyExists(existing)
+        }
+
+        let created = add(
+            title: "",
+            keyword: "",
+            content: rawText,
+            isSensitive: isSensitive,
+            isPinned: false
+        )
+        return .added(created)
+    }
+
+    /// Saves a plain-text clipboard item as a masked (sensitive) snippet with optional title & keyword.
+    /// If an entry with the same normalized content already exists, upgrades it to sensitive and updates
+    /// its title/keyword (returning `.alreadyExists` when no fields actually changed).
+    @discardableResult
+    public func saveClipboardAsSecret(
+        _ item: ClipboardItem,
+        title: String = "",
+        keyword: String = ""
+    ) -> ClipboardToSnippetResult {
+        guard item.kind == .text else {
+            return .unsupportedKind(item.kind)
+        }
+        let rawText = item.text ?? ""
+        let normalized = SnippetItem.normalizedContentForDeduplication(rawText)
+        guard !normalized.isEmpty else {
+            return .emptyContent
+        }
+
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedKeyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let idx = items.firstIndex(where: { $0.normalizedContent == normalized }) {
+            var existing = items[idx]
+            if existing.isSensitive && existing.title == trimmedTitle && existing.keyword == trimmedKeyword {
+                return .alreadyExists(existing)
+            }
+            existing.title = trimmedTitle
+            existing.keyword = trimmedKeyword
+            existing.isSensitive = true
+            existing.updatedAt = max(
+                CloudSyncMerger.normalizedTimestamp(Date()),
+                CloudSyncMerger.normalizedTimestamp(existing.updatedAt)
+            )
+            deletedTombstones.removeValue(forKey: existing.id)
+            items[idx] = existing
+            items = sortedItems()
+            save()
+            onLocalSnippetsChanged?()
+            return .updatedExisting(existing)
+        }
+
+        let created = add(
+            title: trimmedTitle,
+            keyword: trimmedKeyword,
+            content: rawText,
+            isSensitive: true,
+            isPinned: false
+        )
+        return .added(created)
     }
 
     public func update(_ updated: SnippetItem) {

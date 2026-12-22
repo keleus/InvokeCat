@@ -46,6 +46,51 @@ struct ClipboardFilterSuggestion: Identifiable, Equatable {
     var id: String { "\(key.rawValue)\(op.rawValue)\(value)" }
 }
 
+enum LauncherToastStyle: Equatable {
+    case success
+    case info
+    case warning
+}
+
+struct LauncherToast: Equatable {
+    let id: UUID
+    let message: String
+    let style: LauncherToastStyle
+
+    init(id: UUID = UUID(), message: String, style: LauncherToastStyle = .success) {
+        self.id = id
+        self.message = message
+        self.style = style
+    }
+}
+
+enum ClipboardActionKind: Equatable, Hashable {
+    case paste
+    case copyOnly
+    case addAsMemo
+    case addAsSecret
+    case translateImage
+    case revealInFinder
+    case togglePin
+    case deleteItem
+    case clearUnpinned
+    case clearAll
+}
+
+struct ClipboardMenuAction: Identifiable, Equatable {
+    let kind: ClipboardActionKind
+    let title: String
+    let subtitle: String?
+    let icon: String
+    let shortcut: String?
+    let isDestructive: Bool
+    let requiresConfirmation: Bool
+    let confirmationTitle: String?
+    let dividerBefore: Bool
+
+    var id: ClipboardActionKind { kind }
+}
+
 @MainActor
 final class LauncherViewModel: ObservableObject {
     @Published var mode: LauncherMode = .search
@@ -59,11 +104,25 @@ final class LauncherViewModel: ObservableObject {
     @Published var filteredClipboardItems: [ClipboardItem] = []
     @Published var parsedClipboardQuery: ClipboardSearchQuery = ClipboardSearchQuery.parse("")
     @Published var filteredSnippets: [SnippetItem] = []
+    @Published private(set) var savedSnippetsByNormalizedContent: [String: SnippetItem] = [:]
     @Published var numeralModeItems: [LauncherResultItem] = []
     @Published var imageTranslationStates: [UUID: TranslationEngineState] = [:]
     @Published var selectedIndex: Int = 0
-    @Published var toastMessage: String?
+    @Published var toast: LauncherToast?
     @Published var focusRequestID: UUID = UUID()
+
+    // Clipboard Cmd+K Action Menu
+    @Published var isClipboardActionMenuOpen: Bool = false
+    @Published var clipboardActionSelectedIndex: Int = 0
+    @Published var armedDestructiveAction: ClipboardActionKind?
+
+    // Clipboard lightweight "Add as Masked Secret" naming card
+    @Published var isPresentingSecretPrompt: Bool = false
+    @Published private(set) var secretPromptItem: ClipboardItem?
+    @Published private(set) var secretPromptExistingSnippet: SnippetItem?
+    @Published var secretDraftTitle: String = ""
+    @Published var secretDraftKeyword: String = ""
+    @Published var secretPromptRevealContent: Bool = false
 
     // Inline Snippet editor inside Launcher
     @Published var isEditingSnippet: Bool = false
@@ -126,6 +185,8 @@ final class LauncherViewModel: ObservableObject {
         query = ""
         selectedIndex = 0
         isEditingSnippet = false
+        closeClipboardActionMenu()
+        cancelClipboardSecretPrompt()
         revealedSnippetIDs.removeAll()
         recomputeResults()
         recomputeClipboard()
@@ -137,8 +198,10 @@ final class LauncherViewModel: ObservableObject {
         self.mode = mode
         self.query = ""
         self.selectedIndex = 0
-        self.toastMessage = nil
+        self.toast = nil
         self.isEditingSnippet = false
+        closeClipboardActionMenu()
+        cancelClipboardSecretPrompt()
         self.revealedSnippetIDs.removeAll()
         recomputeResults()
         recomputeClipboard()
@@ -401,8 +464,17 @@ final class LauncherViewModel: ObservableObject {
     func recomputeClipboard() {
         parsedClipboardQuery = ClipboardSearchQuery.parse(query)
         filteredClipboardItems = ClipboardManager.shared.search(query: query)
-        if selectedIndex >= filteredClipboardItems.count {
+        if mode == .clipboard && selectedIndex >= filteredClipboardItems.count {
             selectedIndex = max(0, filteredClipboardItems.count - 1)
+        }
+        if isClipboardActionMenuOpen {
+            let actions = clipboardMenuActions
+            if actions.isEmpty {
+                closeClipboardActionMenu()
+            } else if clipboardActionSelectedIndex >= actions.count {
+                clipboardActionSelectedIndex = actions.count - 1
+                armedDestructiveAction = nil
+            }
         }
     }
 
@@ -515,10 +587,376 @@ final class LauncherViewModel: ObservableObject {
     }
 
     func recomputeSnippets() {
+        refreshSavedSnippetIndex()
         filteredSnippets = SnippetStore.shared.search(query: query)
-        if selectedIndex >= filteredSnippets.count {
+        if mode == .snippets && selectedIndex >= filteredSnippets.count {
             selectedIndex = max(0, filteredSnippets.count - 1)
         }
+    }
+
+    private func refreshSavedSnippetIndex() {
+        var map: [String: SnippetItem] = [:]
+        for item in SnippetStore.shared.items {
+            let key = item.normalizedContent
+            guard !key.isEmpty, map[key] == nil else { continue }
+            map[key] = item
+        }
+        savedSnippetsByNormalizedContent = map
+    }
+
+    func existingSnippet(forClipboardItem item: ClipboardItem) -> SnippetItem? {
+        guard item.kind == .text, let text = item.text else { return nil }
+        let normalized = SnippetItem.normalizedContentForDeduplication(text)
+        guard !normalized.isEmpty else { return nil }
+        return savedSnippetsByNormalizedContent[normalized]
+    }
+
+    func isClipboardItemSavedAsSnippet(_ item: ClipboardItem) -> Bool {
+        existingSnippet(forClipboardItem: item) != nil
+    }
+
+    @discardableResult
+    func addClipboardItemToSnippets(_ item: ClipboardItem) -> ClipboardToSnippetResult {
+        let result = SnippetStore.shared.addFromClipboard(item, isSensitive: false)
+        switch result {
+        case .added:
+            refreshSavedSnippetIndex()
+            showToast("已添加到备忘", style: .success)
+        case .updatedExisting:
+            refreshSavedSnippetIndex()
+            showToast("已更新备忘", style: .success)
+        case .alreadyExists:
+            refreshSavedSnippetIndex()
+            showToast("该内容已在备忘中", style: .info)
+        case .emptyContent:
+            showToast("空白文本无法添加为备忘", style: .warning)
+        case .unsupportedKind(.image):
+            showToast("暂不支持将图片添加为备忘", style: .warning)
+        case .unsupportedKind(.file):
+            showToast("暂不支持将文件添加为备忘", style: .warning)
+        case .unsupportedKind(.text):
+            showToast("无法添加为备忘", style: .warning)
+        }
+        return result
+    }
+
+    // MARK: - Clipboard Cmd+K Action Menu & Secret Naming Card
+
+    var clipboardMenuActions: [ClipboardMenuAction] {
+        var actions: [ClipboardMenuAction] = []
+        let autoPaste = AppSettingsStore.shared.data.clipboardAutoPaste
+
+        if let item = selectedClipboardItem {
+            if autoPaste {
+                actions.append(ClipboardMenuAction(
+                    kind: .paste,
+                    title: "粘贴到上一个应用",
+                    subtitle: nil,
+                    icon: "doc.on.clipboard",
+                    shortcut: "↩",
+                    isDestructive: false,
+                    requiresConfirmation: false,
+                    confirmationTitle: nil,
+                    dividerBefore: false
+                ))
+                actions.append(ClipboardMenuAction(
+                    kind: .copyOnly,
+                    title: "仅复制到剪切板",
+                    subtitle: nil,
+                    icon: "doc.on.doc",
+                    shortcut: "⌘C",
+                    isDestructive: false,
+                    requiresConfirmation: false,
+                    confirmationTitle: nil,
+                    dividerBefore: false
+                ))
+            } else {
+                actions.append(ClipboardMenuAction(
+                    kind: .copyOnly,
+                    title: "复制到剪切板",
+                    subtitle: nil,
+                    icon: "doc.on.doc",
+                    shortcut: "↩",
+                    isDestructive: false,
+                    requiresConfirmation: false,
+                    confirmationTitle: nil,
+                    dividerBefore: false
+                ))
+                actions.append(ClipboardMenuAction(
+                    kind: .paste,
+                    title: "粘贴到上一个应用",
+                    subtitle: nil,
+                    icon: "doc.on.clipboard",
+                    shortcut: nil,
+                    isDestructive: false,
+                    requiresConfirmation: false,
+                    confirmationTitle: nil,
+                    dividerBefore: false
+                ))
+            }
+
+            if item.kind == .text,
+               !SnippetItem.normalizedContentForDeduplication(item.text ?? "").isEmpty {
+                let existing = existingSnippet(forClipboardItem: item)
+                actions.append(ClipboardMenuAction(
+                    kind: .addAsMemo,
+                    title: existing == nil
+                        ? "添加为备忘（明文）"
+                        : (existing!.isSensitive ? "已在密文备忘中" : "已在备忘中"),
+                    subtitle: nil,
+                    icon: existing == nil ? "bookmark" : "bookmark.fill",
+                    shortcut: "⌥P",
+                    isDestructive: false,
+                    requiresConfirmation: false,
+                    confirmationTitle: nil,
+                    dividerBefore: true
+                ))
+
+                let secretTitle: String
+                if let existing {
+                    secretTitle = existing.isSensitive ? "编辑密文标题 / 标签" : "转为密文（遮罩隐藏）"
+                } else {
+                    secretTitle = "添加为密文（遮罩）"
+                }
+                actions.append(ClipboardMenuAction(
+                    kind: .addAsSecret,
+                    title: secretTitle,
+                    subtitle: nil,
+                    icon: existing?.isSensitive == true ? "lock.shield.fill" : "lock.shield",
+                    shortcut: nil,
+                    isDestructive: false,
+                    requiresConfirmation: false,
+                    confirmationTitle: nil,
+                    dividerBefore: false
+                ))
+            } else if item.kind == .image {
+                actions.append(ClipboardMenuAction(
+                    kind: .translateImage,
+                    title: imageTranslationStates[item.id] == nil ? "Bilibili 翻译图片" : "重新翻译图片",
+                    subtitle: nil,
+                    icon: "character.book.closed",
+                    shortcut: nil,
+                    isDestructive: false,
+                    requiresConfirmation: false,
+                    confirmationTitle: nil,
+                    dividerBefore: true
+                ))
+            } else if item.kind == .file, !(item.filePaths ?? []).isEmpty {
+                actions.append(ClipboardMenuAction(
+                    kind: .revealInFinder,
+                    title: "在 Finder 中显示",
+                    subtitle: nil,
+                    icon: "folder",
+                    shortcut: nil,
+                    isDestructive: false,
+                    requiresConfirmation: false,
+                    confirmationTitle: nil,
+                    dividerBefore: true
+                ))
+            }
+
+            actions.append(ClipboardMenuAction(
+                kind: .togglePin,
+                title: item.isPinned ? "取消置顶" : "置顶此条目",
+                subtitle: nil,
+                icon: item.isPinned ? "pin.slash" : "pin",
+                shortcut: "⌘P",
+                isDestructive: false,
+                requiresConfirmation: false,
+                confirmationTitle: nil,
+                dividerBefore: true
+            ))
+
+            actions.append(ClipboardMenuAction(
+                kind: .deleteItem,
+                title: "删除此条目",
+                subtitle: nil,
+                icon: "trash",
+                shortcut: "⌘⌫",
+                isDestructive: true,
+                requiresConfirmation: false,
+                confirmationTitle: nil,
+                dividerBefore: false
+            ))
+        }
+
+        let totalCount = ClipboardManager.shared.items.count
+        let unpinnedCount = ClipboardManager.shared.items.filter { !$0.isPinned }.count
+
+        if unpinnedCount > 0 {
+            actions.append(ClipboardMenuAction(
+                kind: .clearUnpinned,
+                title: "清空未置顶历史",
+                subtitle: "\(unpinnedCount) 条",
+                icon: "trash.slash",
+                shortcut: nil,
+                isDestructive: true,
+                requiresConfirmation: true,
+                confirmationTitle: "再次按 ↩ 确认清空未置顶（\(unpinnedCount) 条）",
+                dividerBefore: !actions.isEmpty
+            ))
+        }
+
+        if totalCount > 0 {
+            actions.append(ClipboardMenuAction(
+                kind: .clearAll,
+                title: "清空全部剪切板历史",
+                subtitle: "\(totalCount) 条",
+                icon: "xmark.bin",
+                shortcut: nil,
+                isDestructive: true,
+                requiresConfirmation: true,
+                confirmationTitle: "再次按 ↩ 确认清空全部（\(totalCount) 条）",
+                dividerBefore: unpinnedCount == 0 && !actions.isEmpty
+            ))
+        }
+
+        return actions
+    }
+
+    var selectedClipboardAction: ClipboardMenuAction? {
+        let actions = clipboardMenuActions
+        guard actions.indices.contains(clipboardActionSelectedIndex) else { return nil }
+        return actions[clipboardActionSelectedIndex]
+    }
+
+    func toggleClipboardActionMenu() {
+        if isClipboardActionMenuOpen {
+            closeClipboardActionMenu()
+        } else {
+            openClipboardActionMenu()
+        }
+    }
+
+    func openClipboardActionMenu() {
+        guard mode == .clipboard, !isPresentingSecretPrompt else { return }
+        let actions = clipboardMenuActions
+        guard !actions.isEmpty else {
+            showToast("暂无可执行的操作", style: .info)
+            return
+        }
+        clipboardActionSelectedIndex = 0
+        armedDestructiveAction = nil
+        isClipboardActionMenuOpen = true
+    }
+
+    func closeClipboardActionMenu() {
+        isClipboardActionMenuOpen = false
+        clipboardActionSelectedIndex = 0
+        armedDestructiveAction = nil
+    }
+
+    func moveClipboardActionMenuSelection(delta: Int) {
+        let count = clipboardMenuActions.count
+        guard count > 0 else { return }
+        let next = (clipboardActionSelectedIndex + delta + count) % count
+        if next != clipboardActionSelectedIndex {
+            clipboardActionSelectedIndex = next
+            armedDestructiveAction = nil
+        }
+    }
+
+    func selectClipboardActionIndex(_ index: Int) {
+        let count = clipboardMenuActions.count
+        guard index >= 0 && index < count else { return }
+        if index != clipboardActionSelectedIndex {
+            clipboardActionSelectedIndex = index
+            armedDestructiveAction = nil
+        }
+    }
+
+    var secretPromptMaskedPreview: String {
+        guard let text = secretPromptItem?.text else { return "" }
+        return SnippetItem(title: "", content: text, isSensitive: true).maskedPreview
+    }
+
+    var secretPromptRawContent: String {
+        secretPromptItem?.text ?? ""
+    }
+
+    var secretPromptHeaderTitle: String {
+        guard let existing = secretPromptExistingSnippet else {
+            return "添加为密文备忘"
+        }
+        return existing.isSensitive ? "编辑密文备忘" : "转为密文备忘"
+    }
+
+    var secretPromptSubtitle: String {
+        guard let existing = secretPromptExistingSnippet else {
+            return "AES-256-GCM 加密 · 留空标题也可保存，填写标题后可在启动器直接搜索"
+        }
+        if existing.isSensitive {
+            return "该内容已在密文备忘中，可直接更新标题或快捷标签"
+        }
+        return "该内容已在备忘中，保存后将开启遮罩隐藏并改为仅按标题/标签搜索"
+    }
+
+    @discardableResult
+    func startClipboardSecretPrompt(for item: ClipboardItem) -> Bool {
+        guard item.kind == .text else {
+            showToast(item.kind == .image ? "暂不支持将图片添加为密文" : "暂不支持将文件添加为密文", style: .warning)
+            return false
+        }
+        let normalized = SnippetItem.normalizedContentForDeduplication(item.text ?? "")
+        guard !normalized.isEmpty else {
+            showToast("空白文本无法添加为密文", style: .warning)
+            return false
+        }
+
+        closeClipboardActionMenu()
+        let existing = SnippetStore.shared.existingSnippet(matchingClipboardItem: item)
+        secretPromptItem = item
+        secretPromptExistingSnippet = existing
+        secretDraftTitle = existing?.title ?? ""
+        secretDraftKeyword = existing?.keyword ?? ""
+        secretPromptRevealContent = false
+        isPresentingSecretPrompt = true
+        return true
+    }
+
+    @discardableResult
+    func confirmClipboardSecretPrompt() -> ClipboardToSnippetResult? {
+        guard let item = secretPromptItem else {
+            cancelClipboardSecretPrompt()
+            return nil
+        }
+        let wasAlreadySensitive = secretPromptExistingSnippet?.isSensitive ?? false
+        let result = SnippetStore.shared.saveClipboardAsSecret(
+            item,
+            title: secretDraftTitle,
+            keyword: secretDraftKeyword
+        )
+        cancelClipboardSecretPrompt()
+
+        switch result {
+        case .added:
+            refreshSavedSnippetIndex()
+            showToast("已加密保存为密文备忘", style: .success)
+        case .updatedExisting:
+            refreshSavedSnippetIndex()
+            showToast(wasAlreadySensitive ? "已更新密文备忘" : "已转为密文并遮罩隐藏", style: .success)
+        case .alreadyExists:
+            refreshSavedSnippetIndex()
+            showToast("该内容已在密文备忘中", style: .info)
+        case .emptyContent:
+            showToast("空白文本无法添加为密文", style: .warning)
+        case .unsupportedKind(.image):
+            showToast("暂不支持将图片添加为密文", style: .warning)
+        case .unsupportedKind(.file):
+            showToast("暂不支持将文件添加为密文", style: .warning)
+        case .unsupportedKind(.text):
+            showToast("无法添加为密文", style: .warning)
+        }
+        return result
+    }
+
+    func cancelClipboardSecretPrompt() {
+        isPresentingSecretPrompt = false
+        secretPromptItem = nil
+        secretPromptExistingSnippet = nil
+        secretDraftTitle = ""
+        secretDraftKeyword = ""
+        secretPromptRevealContent = false
     }
 
     var selectedSnippetItem: SnippetItem? {
@@ -646,11 +1084,12 @@ final class LauncherViewModel: ObservableObject {
         selectedIndex = (selectedIndex + delta + count) % count
     }
 
-    func showToast(_ message: String) {
-        toastMessage = message
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-            if self?.toastMessage == message {
-                self?.toastMessage = nil
+    func showToast(_ message: String, style: LauncherToastStyle = .success) {
+        let next = LauncherToast(message: message, style: style)
+        toast = next
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
+            if self?.toast?.id == next.id {
+                self?.toast = nil
             }
         }
     }

@@ -69,6 +69,7 @@ final class LauncherWindowController: NSObject, NSWindowDelegate {
         DispatchQueue.main.async { [weak self, weak panel] in
             guard let self, let panel, panel.isVisible else { return }
             guard !(self.viewModel.mode == .snippets && self.viewModel.isEditingSnippet) else { return }
+            guard !self.viewModel.isPresentingSecretPrompt else { return }
             if let field = Self.findFirstEditableTextField(in: panel.contentView) {
                 panel.makeFirstResponder(field)
                 if moveCursorToEnd {
@@ -83,17 +84,71 @@ final class LauncherWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    private static func findFirstEditableTextField(in view: NSView?) -> NSTextField? {
-        guard let view, !view.isHidden else { return nil }
-        if let tf = view as? NSTextField, tf.isEditable && tf.isEnabled {
-            return tf
-        }
-        for subview in view.subviews {
-            if let found = findFirstEditableTextField(in: subview) {
-                return found
+    private func focusSecretPromptTitleField(attempt: Int = 0) {
+        guard let panel else { return }
+        DispatchQueue.main.async { [weak self, weak panel] in
+            guard let self, let panel, panel.isVisible, self.viewModel.isPresentingSecretPrompt else { return }
+            if let field = self.secretPromptFields(in: panel.contentView).title {
+                panel.makeFirstResponder(field)
+                DispatchQueue.main.async {
+                    if let editor = field.currentEditor() {
+                        let length = (field.stringValue as NSString).length
+                        editor.selectedRange = NSRange(location: length, length: 0)
+                    }
+                }
+            } else if attempt < 2 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+                    self?.focusSecretPromptTitleField(attempt: attempt + 1)
+                }
             }
         }
-        return nil
+    }
+
+    private func toggleSecretPromptFieldFocus() {
+        guard let panel else { return }
+        let fields = secretPromptFields(in: panel.contentView)
+        guard let titleField = fields.title, let keywordField = fields.keyword else { return }
+        let responder = panel.firstResponder
+        let isInTitle = (responder === titleField || responder === titleField.currentEditor())
+        let target = isInTitle ? keywordField : titleField
+        panel.makeFirstResponder(target)
+        DispatchQueue.main.async {
+            if let editor = target.currentEditor() {
+                let length = (target.stringValue as NSString).length
+                editor.selectedRange = NSRange(location: length, length: 0)
+            }
+        }
+    }
+
+    private func secretPromptFields(in root: NSView?) -> (title: NSTextField?, keyword: NSTextField?) {
+        let all = Self.allEditableTextFields(in: root)
+        let titleByPlaceholder = all.first {
+            $0.placeholderString?.hasPrefix("标题") == true
+                || $0.placeholderAttributedString?.string.hasPrefix("标题") == true
+        }
+        let keywordByPlaceholder = all.first {
+            $0.placeholderString?.hasPrefix("快捷标签") == true
+                || $0.placeholderAttributedString?.string.hasPrefix("快捷标签") == true
+        }
+        let title = titleByPlaceholder ?? (all.count >= 2 ? all[all.count - 2] : nil)
+        let keyword = keywordByPlaceholder ?? (all.count >= 3 ? all[all.count - 1] : nil)
+        return (title, keyword)
+    }
+
+    private static func findFirstEditableTextField(in view: NSView?) -> NSTextField? {
+        allEditableTextFields(in: view).first
+    }
+
+    private static func allEditableTextFields(in view: NSView?) -> [NSTextField] {
+        guard let view, !view.isHidden else { return [] }
+        var result: [NSTextField] = []
+        if let tf = view as? NSTextField, tf.isEditable && tf.isEnabled {
+            result.append(tf)
+        }
+        for subview in view.subviews {
+            result.append(contentsOf: allEditableTextFields(in: subview))
+        }
+        return result
     }
 
     func hide(restoreFocus: Bool = true) {
@@ -149,6 +204,9 @@ final class LauncherWindowController: NSObject, NSWindowDelegate {
             onPasteClipboardItem: { [weak self] item, autoPaste in
                 self?.pasteClipboardItem(item, autoPaste: autoPaste)
             },
+            onExecuteClipboardAction: { [weak self] action in
+                self?.executeClipboardAction(action)
+            },
             onPasteSnippetItem: { [weak self] item, autoPaste in
                 self?.pasteSnippetItem(item, autoPaste: autoPaste)
             },
@@ -158,6 +216,9 @@ final class LauncherWindowController: NSObject, NSWindowDelegate {
             },
             onDismiss: { [weak self] in
                 self?.hide()
+            },
+            onFocusSearchField: { [weak self] in
+                self?.focusSearchField()
             },
             onFocusSearchFieldEnd: { [weak self] in
                 self?.focusSearchField(moveCursorToEnd: true)
@@ -270,11 +331,180 @@ final class LauncherWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    private func executeClipboardAction(_ action: ClipboardMenuAction) {
+        if action.requiresConfirmation && viewModel.armedDestructiveAction != action.kind {
+            viewModel.armedDestructiveAction = action.kind
+            return
+        }
+
+        switch action.kind {
+        case .paste:
+            viewModel.closeClipboardActionMenu()
+            if let item = viewModel.selectedClipboardItem {
+                pasteClipboardItem(item, autoPaste: true)
+            }
+
+        case .copyOnly:
+            viewModel.closeClipboardActionMenu()
+            if let item = viewModel.selectedClipboardItem {
+                ClipboardManager.shared.copyItemToPasteboard(item)
+                viewModel.showToast("已复制到剪切板", style: .success)
+            }
+            focusSearchField()
+
+        case .addAsMemo:
+            viewModel.closeClipboardActionMenu()
+            if let item = viewModel.selectedClipboardItem {
+                viewModel.addClipboardItemToSnippets(item)
+            }
+            focusSearchField()
+
+        case .addAsSecret:
+            if let item = viewModel.selectedClipboardItem,
+               viewModel.startClipboardSecretPrompt(for: item) {
+                focusSecretPromptTitleField()
+            } else {
+                viewModel.closeClipboardActionMenu()
+                focusSearchField()
+            }
+
+        case .translateImage:
+            viewModel.closeClipboardActionMenu()
+            if let item = viewModel.selectedClipboardItem {
+                viewModel.translateClipboardImage(item)
+            }
+            focusSearchField()
+
+        case .revealInFinder:
+            viewModel.closeClipboardActionMenu()
+            if let item = viewModel.selectedClipboardItem,
+               let paths = item.filePaths, !paths.isEmpty {
+                let urls = paths.map { URL(fileURLWithPath: $0) }
+                hide(restoreFocus: false)
+                NSWorkspace.shared.activateFileViewerSelecting(urls)
+            } else {
+                focusSearchField()
+            }
+
+        case .togglePin:
+            viewModel.closeClipboardActionMenu()
+            if let item = viewModel.selectedClipboardItem {
+                ClipboardManager.shared.togglePin(item)
+            }
+            focusSearchField()
+
+        case .deleteItem:
+            viewModel.closeClipboardActionMenu()
+            if let item = viewModel.selectedClipboardItem {
+                ClipboardManager.shared.delete(item)
+                viewModel.showToast("已删除该条记录", style: .success)
+            }
+            focusSearchField()
+
+        case .clearUnpinned:
+            let count = ClipboardManager.shared.items.filter { !$0.isPinned }.count
+            viewModel.closeClipboardActionMenu()
+            ClipboardManager.shared.clearUnpinned()
+            viewModel.showToast("已清空 \(count) 条未置顶记录", style: .success)
+            focusSearchField()
+
+        case .clearAll:
+            viewModel.closeClipboardActionMenu()
+            ClipboardManager.shared.clearAll()
+            viewModel.showToast("已清空全部剪切板历史", style: .success)
+            focusSearchField()
+        }
+    }
+
     private func installKeyMonitor() {
         removeKeyMonitor()
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.isVisible else { return event }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+            // When presenting the lightweight "Add as Masked Secret" naming card in Clipboard mode
+            if self.viewModel.mode == .clipboard && self.viewModel.isPresentingSecretPrompt {
+                let hasMarkedText = (self.panel?.firstResponder as? NSTextView)?.hasMarkedText() ?? false
+                if hasMarkedText {
+                    return event
+                }
+                if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter (or Cmd+Enter)
+                    if !event.isARepeat {
+                        self.viewModel.confirmClipboardSecretPrompt()
+                        self.focusSearchField()
+                    }
+                    return nil
+                }
+                if event.keyCode == 53 { // Escape
+                    self.viewModel.cancelClipboardSecretPrompt()
+                    self.focusSearchField()
+                    return nil
+                }
+                if event.keyCode == 48 { // Tab -> toggle strictly between Title and Keyword fields
+                    self.toggleSecretPromptFieldFocus()
+                    return nil
+                }
+                return event
+            }
+
+            // When Clipboard Cmd+K Action Menu is open
+            if self.viewModel.mode == .clipboard && self.viewModel.isClipboardActionMenuOpen {
+                switch event.keyCode {
+                case 126: // Up Arrow
+                    self.viewModel.moveClipboardActionMenuSelection(delta: -1)
+                    return nil
+                case 125: // Down Arrow
+                    self.viewModel.moveClipboardActionMenuSelection(delta: 1)
+                    return nil
+                case 36, 76: // Return / Enter
+                    if !event.isARepeat, let action = self.viewModel.selectedClipboardAction {
+                        self.executeClipboardAction(action)
+                    }
+                    return nil
+                case 53: // Escape -> close action menu
+                    self.viewModel.closeClipboardActionMenu()
+                    self.focusSearchField()
+                    return nil
+                case 40 where flags.contains(.command): // Cmd+K -> toggle close
+                    if !event.isARepeat {
+                        self.viewModel.closeClipboardActionMenu()
+                        self.focusSearchField()
+                    }
+                    return nil
+                case 35 where flags.contains(.command): // Cmd+P -> pin immediately
+                    self.viewModel.closeClipboardActionMenu()
+                    if let item = self.viewModel.selectedClipboardItem {
+                        ClipboardManager.shared.togglePin(item)
+                    }
+                    self.focusSearchField()
+                    return nil
+                case 35 where flags.contains(.option) && !flags.contains(.command) && !flags.contains(.control) && !flags.contains(.shift): // Opt+P -> memo immediately
+                    if !event.isARepeat {
+                        self.viewModel.closeClipboardActionMenu()
+                        if let item = self.viewModel.selectedClipboardItem {
+                            self.viewModel.addClipboardItemToSnippets(item)
+                        }
+                        self.focusSearchField()
+                    }
+                    return nil
+                case 51 where flags.contains(.command): // Cmd+Delete -> delete item immediately
+                    self.viewModel.closeClipboardActionMenu()
+                    if let item = self.viewModel.selectedClipboardItem {
+                        ClipboardManager.shared.delete(item)
+                        self.viewModel.showToast("已删除该条记录", style: .success)
+                    }
+                    self.focusSearchField()
+                    return nil
+                case 43 where flags.contains(.command): // Cmd+, -> open Settings
+                    self.viewModel.closeClipboardActionMenu()
+                    self.hide(restoreFocus: false)
+                    self.onOpenSettings?(.general)
+                    return nil
+                default:
+                    // Consume stray keystrokes so background search query is not modified behind menu
+                    return nil
+                }
+            }
 
             // When editing a snippet inline, allow normal cursor/newline typing and only intercept Cmd+Enter & Esc
             if self.viewModel.mode == .snippets && self.viewModel.isEditingSnippet {
@@ -364,6 +594,15 @@ final class LauncherWindowController: NSObject, NSWindowDelegate {
                 }
                 return event
 
+            case 35 where flags.contains(.option) && !flags.contains(.command) && !flags.contains(.control) && !flags.contains(.shift): // Opt+P -> add clipboard text item as memo
+                if self.viewModel.mode == .clipboard {
+                    if !event.isARepeat, let item = self.viewModel.selectedClipboardItem {
+                        self.viewModel.addClipboardItemToSnippets(item)
+                    }
+                    return nil
+                }
+                return event
+
             case 51 where flags.contains(.command): // Cmd+Delete -> delete clipboard or snippet item
                 if self.viewModel.mode == .clipboard, let item = self.viewModel.selectedClipboardItem {
                     ClipboardManager.shared.delete(item)
@@ -389,6 +628,15 @@ final class LauncherWindowController: NSObject, NSWindowDelegate {
                         self.viewModel.showToast("已安全复制（15秒后自动清空）")
                         return nil
                     }
+                }
+                return event
+
+            case 40 where flags.contains(.command): // Cmd+K -> open clipboard action menu
+                if self.viewModel.mode == .clipboard {
+                    if !event.isARepeat {
+                        self.viewModel.toggleClipboardActionMenu()
+                    }
+                    return nil
                 }
                 return event
 

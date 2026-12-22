@@ -2,17 +2,25 @@ import AppKit
 import InvokeCatCore
 import SwiftUI
 
+private enum SecretPromptField: Hashable {
+    case title
+    case keyword
+}
+
 struct LauncherView: View {
     @ObservedObject var viewModel: LauncherViewModel
     let onExecuteSearchItem: (LauncherResultItem, Bool) -> Void
     let onPasteClipboardItem: (ClipboardItem, Bool) -> Void
+    let onExecuteClipboardAction: (ClipboardMenuAction) -> Void
     let onPasteSnippetItem: (SnippetItem, Bool) -> Void
     let onOpenSettings: () -> Void
     let onDismiss: () -> Void
+    let onFocusSearchField: () -> Void
     let onFocusSearchFieldEnd: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var isSearchFocused: Bool
+    @FocusState private var secretPromptFocus: SecretPromptField?
 
     var body: some View {
         let p = MD3Palette(colorScheme)
@@ -42,13 +50,25 @@ struct LauncherView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(p.surfaceContainerLowest)
+        .overlay {
+            if viewModel.mode == .clipboard && viewModel.isClipboardActionMenuOpen {
+                clipboardActionMenuOverlay(p)
+                    .transition(.opacity)
+            }
+        }
+        .overlay {
+            if viewModel.mode == .clipboard && viewModel.isPresentingSecretPrompt {
+                clipboardSecretPromptOverlay(p)
+                    .transition(.opacity)
+            }
+        }
         .overlay(alignment: .bottom) {
-            if let toast = viewModel.toastMessage {
+            if let toast = viewModel.toast {
                 HStack(spacing: 6) {
-                    Image(systemName: "checkmark.circle.fill")
+                    Image(systemName: toastIconName(for: toast.style))
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(p.success)
-                    Text(toast)
+                        .foregroundStyle(toastIconColor(for: toast.style, palette: p))
+                    Text(toast.message)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(p.onSurface)
                 }
@@ -61,7 +81,9 @@ struct LauncherView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(.easeOut(duration: 0.14), value: viewModel.toastMessage)
+        .animation(.easeOut(duration: 0.14), value: viewModel.toast)
+        .animation(.easeOut(duration: 0.12), value: viewModel.isClipboardActionMenuOpen)
+        .animation(.easeOut(duration: 0.14), value: viewModel.isPresentingSecretPrompt)
         .onAppear {
             triggerSearchFocus()
         }
@@ -76,10 +98,22 @@ struct LauncherView: View {
                 triggerSearchFocus()
             }
         }
+        .onChange(of: viewModel.isPresentingSecretPrompt) { _, presenting in
+            if presenting {
+                isSearchFocused = false
+                DispatchQueue.main.async {
+                    secretPromptFocus = .title
+                }
+            } else {
+                secretPromptFocus = nil
+                triggerSearchFocus()
+            }
+        }
     }
 
     private func triggerSearchFocus() {
         guard !(viewModel.mode == .snippets && viewModel.isEditingSnippet) else { return }
+        guard !viewModel.isPresentingSecretPrompt else { return }
         isSearchFocused = false
         DispatchQueue.main.async {
             isSearchFocused = true
@@ -1189,6 +1223,25 @@ struct LauncherView: View {
 
                     Spacer()
 
+                    if item.kind == .text {
+                        let existingSnippet = viewModel.existingSnippet(forClipboardItem: item)
+                        let isSavedToSnippets = existingSnippet != nil
+                        Button {
+                            viewModel.addClipboardItemToSnippets(item)
+                        } label: {
+                            Image(systemName: isSavedToSnippets ? "bookmark.fill" : "bookmark")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(isSavedToSnippets ? p.primary : p.onSurfaceVariant)
+                                .frame(width: 24, height: 24)
+                        }
+                        .buttonStyle(.plain)
+                        .help(
+                            existingSnippet == nil
+                                ? "添加为备忘 (⌥P)"
+                                : (existingSnippet!.isSensitive ? "已在密文备忘中 (⌥P)" : "已在备忘中 (⌥P)")
+                        )
+                    }
+
                     Button {
                         ClipboardManager.shared.togglePin(item)
                     } label: {
@@ -1222,6 +1275,288 @@ struct LauncherView: View {
         }
     }
 
+    // MARK: - Clipboard Cmd+K Action Menu & Secret Naming Card
+
+    private func clipboardActionMenuOverlay(_ p: MD3Palette) -> some View {
+        let actions = viewModel.clipboardMenuActions
+        return ZStack(alignment: .bottomTrailing) {
+            Color.black.opacity(0.001)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    viewModel.closeClipboardActionMenu()
+                    onFocusSearchField()
+                }
+
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 6) {
+                    Image(systemName: "command")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(p.primary)
+                    Text(viewModel.selectedClipboardItem?.previewTitle ?? "剪切板操作")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(p.onSurfaceVariant)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(p.surfaceContainerLow)
+
+                MD3Divider()
+
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(actions.enumerated()), id: \.element.id) { idx, action in
+                        if action.dividerBefore {
+                            MD3Divider()
+                                .padding(.vertical, 4)
+                                .padding(.horizontal, 6)
+                        }
+                        clipboardActionMenuRow(
+                            action: action,
+                            index: idx,
+                            isSelected: idx == viewModel.clipboardActionSelectedIndex,
+                            isArmed: viewModel.armedDestructiveAction == action.kind,
+                            p: p
+                        )
+                    }
+                }
+                .padding(6)
+            }
+            .frame(width: 276)
+            .background(p.surfaceContainerLowest)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(p.outlineVariant, lineWidth: 1)
+            )
+            .shadow(color: p.shadowColor, radius: 14, y: 6)
+            .padding(.trailing, 14)
+            .padding(.bottom, 40)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func clipboardActionMenuRow(
+        action: ClipboardMenuAction,
+        index: Int,
+        isSelected: Bool,
+        isArmed: Bool,
+        p: MD3Palette
+    ) -> some View {
+        let titleText = isArmed ? (action.confirmationTitle ?? action.title) : action.title
+        let iconName = isArmed ? "exclamationmark.triangle.fill" : action.icon
+        let foreground: Color = {
+            if isArmed || action.isDestructive { return p.error }
+            return isSelected ? p.onSecondaryContainer : p.onSurface
+        }()
+        let iconColor: Color = {
+            if isArmed || action.isDestructive { return p.error }
+            return isSelected ? p.primary : p.onSurfaceVariant
+        }()
+        let rowBackground: Color = {
+            if isArmed { return p.error.opacity(0.16) }
+            if isSelected { return action.isDestructive ? p.error.opacity(0.12) : p.secondaryContainer }
+            return Color.clear
+        }()
+
+        return Button {
+            viewModel.selectClipboardActionIndex(index)
+            onExecuteClipboardAction(action)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: iconName)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(iconColor)
+                    .frame(width: 16)
+
+                Text(titleText)
+                    .font(.system(size: 12, weight: (isSelected || isArmed) ? .medium : .regular))
+                    .foregroundStyle(foreground)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 8)
+
+                if !isArmed, let subtitle = action.subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(action.isDestructive ? p.error.opacity(0.8) : p.onSurfaceMuted)
+                }
+
+                if !isArmed, let shortcut = action.shortcut {
+                    Text(shortcut)
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundStyle(
+                            action.isDestructive
+                                ? p.error.opacity(0.85)
+                                : (isSelected ? p.onSecondaryContainer.opacity(0.8) : p.onSurfaceVariant)
+                        )
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(isSelected ? p.surfaceContainerLowest.opacity(0.75) : p.surfaceContainer)
+                        )
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6.5)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(rowBackground)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            if hovering {
+                viewModel.selectClipboardActionIndex(index)
+            }
+        }
+    }
+
+    private func clipboardSecretPromptOverlay(_ p: MD3Palette) -> some View {
+        ZStack {
+            Color.black.opacity(p.isDark ? 0.44 : 0.22)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    viewModel.cancelClipboardSecretPrompt()
+                    onFocusSearchField()
+                }
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 9) {
+                    ZStack {
+                        Circle()
+                            .fill(p.primaryContainer)
+                            .frame(width: 28, height: 28)
+                        Image(systemName: "lock.shield.fill")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(p.primary)
+                    }
+
+                    Text(viewModel.secretPromptHeaderTitle)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(p.onSurface)
+
+                    Spacer()
+
+                    Button {
+                        viewModel.cancelClipboardSecretPrompt()
+                        onFocusSearchField()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(p.onSurfaceMuted)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("取消 (Esc)")
+                }
+
+                HStack(alignment: .center, spacing: 8) {
+                    Text(
+                        viewModel.secretPromptRevealContent
+                            ? viewModel.secretPromptRawContent
+                            : viewModel.secretPromptMaskedPreview
+                    )
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(p.onSurfaceVariant)
+                    .lineLimit(viewModel.secretPromptRevealContent ? 3 : 1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Button {
+                        viewModel.secretPromptRevealContent.toggle()
+                    } label: {
+                        Image(systemName: viewModel.secretPromptRevealContent ? "eye.slash" : "eye")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(p.primary)
+                            .frame(width: 24, height: 24)
+                            .background(p.surfaceContainer, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(viewModel.secretPromptRevealContent ? "隐藏明文" : "临时查看内容")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(p.surfaceContainerLow, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(p.outlineVariant, lineWidth: 0.8)
+                )
+
+                VStack(spacing: 8) {
+                    TextField("标题（可选，如：OpenAI Key / 银行卡号）", text: $viewModel.secretDraftTitle)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(p.onSurface)
+                        .focused($secretPromptFocus, equals: .title)
+                        .padding(.horizontal, 11)
+                        .frame(height: 34)
+                        .background(p.surfaceContainer, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(
+                                    secretPromptFocus == .title ? p.primary : p.outlineVariant,
+                                    lineWidth: secretPromptFocus == .title ? 1.4 : 0.8
+                                )
+                        )
+
+                    TextField("快捷标签（可选，如：oa / cmb）", text: $viewModel.secretDraftKeyword)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(p.onSurface)
+                        .focused($secretPromptFocus, equals: .keyword)
+                        .padding(.horizontal, 11)
+                        .frame(height: 32)
+                        .background(p.surfaceContainer, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(
+                                    secretPromptFocus == .keyword ? p.primary : p.outlineVariant,
+                                    lineWidth: secretPromptFocus == .keyword ? 1.4 : 0.8
+                                )
+                        )
+                }
+
+                Text(viewModel.secretPromptSubtitle)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(p.onSurfaceMuted)
+                    .lineSpacing(2)
+
+                HStack(spacing: 8) {
+                    MD3KeyHint("↩", "保存")
+                    Spacer()
+                    Button("取消") {
+                        viewModel.cancelClipboardSecretPrompt()
+                        onFocusSearchField()
+                    }
+                    .buttonStyle(MD3OutlinedButtonStyle())
+
+                    Button("加密保存") {
+                        viewModel.confirmClipboardSecretPrompt()
+                        onFocusSearchField()
+                    }
+                    .buttonStyle(MD3FilledButtonStyle())
+                }
+                .padding(.top, 2)
+            }
+            .padding(18)
+            .frame(width: 404)
+            .background(p.surfaceContainerLowest)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(p.outlineVariant, lineWidth: 1)
+            )
+            .shadow(color: p.shadowColor, radius: 18, y: 8)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     // MARK: - MD3 Bottom Bar
 
     private func bottomStatusBar(_ p: MD3Palette) -> some View {
@@ -1232,10 +1567,20 @@ struct LauncherView: View {
                 MD3KeyHint("⌘↩", "Finder")
                 MD3KeyHint("Tab", "剪切板")
             case .clipboard:
-                MD3KeyHint("↩", AppSettingsStore.shared.data.clipboardAutoPaste ? "粘贴" : "复制")
-                MD3KeyHint("⌘P", "置顶")
-                MD3KeyHint("⌘⌫", "删除")
-                MD3KeyHint("Tab", "启动器")
+                if viewModel.isPresentingSecretPrompt {
+                    MD3KeyHint("↩", "加密保存")
+                    MD3KeyHint("Tab", "切换输入框")
+                    MD3KeyHint("Esc", "取消")
+                } else if viewModel.isClipboardActionMenuOpen {
+                    MD3KeyHint("↑↓", "选择")
+                    MD3KeyHint("↩", "执行")
+                    MD3KeyHint("Esc", "关闭")
+                } else {
+                    MD3KeyHint("↩", AppSettingsStore.shared.data.clipboardAutoPaste ? "粘贴" : "复制")
+                    MD3KeyHint("⌘P", "置顶")
+                    MD3KeyHint("⌥P", "备忘")
+                    MD3KeyHint("Tab", "启动器")
+                }
             case .chineseNumeral:
                 MD3KeyHint("↑↓", "切换格式")
                 MD3KeyHint("↩", "复制")
@@ -1254,6 +1599,24 @@ struct LauncherView: View {
 
             Spacer()
 
+            if viewModel.mode == .clipboard && !viewModel.isPresentingSecretPrompt {
+                Button {
+                    viewModel.toggleClipboardActionMenu()
+                    if !viewModel.isClipboardActionMenuOpen {
+                        onFocusSearchField()
+                    }
+                } label: {
+                    MD3KeyHint("⌘K", "操作")
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(
+                            Capsule()
+                                .fill(viewModel.isClipboardActionMenuOpen ? p.primaryContainer : Color.clear)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+
             Button(action: onOpenSettings) {
                 MD3KeyHint("⌘,", "设置")
             }
@@ -1262,6 +1625,22 @@ struct LauncherView: View {
         .padding(.horizontal, 14)
         .frame(height: 34)
         .background(p.surfaceContainerLow)
+    }
+
+    private func toastIconName(for style: LauncherToastStyle) -> String {
+        switch style {
+        case .success: return "checkmark.circle.fill"
+        case .info: return "info.circle.fill"
+        case .warning: return "exclamationmark.circle.fill"
+        }
+    }
+
+    private func toastIconColor(for style: LauncherToastStyle, palette p: MD3Palette) -> Color {
+        switch style {
+        case .success: return p.success
+        case .info: return p.primary
+        case .warning: return p.warning
+        }
     }
 
     private func relativeTimeString(from date: Date) -> String {

@@ -1280,4 +1280,214 @@ final class InvokeCatCoreTests: XCTestCase {
         XCTAssertTrue(ClipboardSearchQuery.parse("uu").filter(all, now: now).isEmpty)
         XCTAssertTrue(ClipboardSearchQuery.parse("zsk").filter(all, now: now).isEmpty)
     }
+
+    func testAddClipboardItemToSnippetsDeduplicationAndKindValidation() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("invokecat-clip-to-snippet-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let vaultURL = tmpDir.appendingPathComponent("snippets.vault")
+        let saltURL = tmpDir.appendingPathComponent("vault.salt")
+        let store = SnippetStore(vaultURL: vaultURL, saltURL: saltURL, deviceSecretOverride: "device-clip:user")
+
+        var changeCallbacks = 0
+        store.onLocalSnippetsChanged = { changeCallbacks += 1 }
+
+        // 1. Plain text item adds as non-sensitive searchable memo
+        let textItem = ClipboardItem(
+            kind: .text,
+            text: "公司开票抬头\r\n杭州某某科技有限公司",
+            sourceAppName: "Notes",
+            contentHash: "t1"
+        )
+        XCTAssertNil(store.existingSnippet(matchingClipboardItem: textItem))
+
+        let firstResult = store.addFromClipboard(textItem)
+        guard case .added(let addedSnippet) = firstResult else {
+            return XCTFail("Expected .added, got \(firstResult)")
+        }
+        XCTAssertEqual(addedSnippet.title, "")
+        XCTAssertEqual(addedSnippet.keyword, "")
+        XCTAssertEqual(addedSnippet.content, "公司开票抬头\r\n杭州某某科技有限公司")
+        XCTAssertFalse(addedSnippet.isSensitive)
+        XCTAssertFalse(addedSnippet.isPinned)
+        XCTAssertEqual(addedSnippet.displayTitle, "公司开票抬头 杭州某某科技有限公司")
+        XCTAssertEqual(changeCallbacks, 1)
+        XCTAssertEqual(store.existingSnippet(matchingClipboardItem: textItem)?.id, addedSnippet.id)
+        XCTAssertEqual(store.search(query: "kaipiao").first?.id, addedSnippet.id)
+
+        // 2. Duplicate clipboard text (even with normalized whitespace/line endings) returns .alreadyExists without mutating or firing sync
+        let duplicateTextItem = ClipboardItem(
+            kind: .text,
+            text: "  公司开票抬头\n杭州某某科技有限公司 \n",
+            sourceAppName: "WeChat",
+            contentHash: "t2"
+        )
+        let dupResult = store.addFromClipboard(duplicateTextItem)
+        XCTAssertEqual(dupResult, .alreadyExists(addedSnippet))
+        XCTAssertEqual(store.items.count, 1)
+        XCTAssertEqual(changeCallbacks, 1)
+
+        // 3. Existing sensitive snippet must NOT be unmasked or overwritten when re-added from clipboard
+        let secret = store.add(
+            title: "OpenAI Key",
+            keyword: "oa",
+            content: "sk-secret-clipboard-9876",
+            isSensitive: true,
+            isPinned: true
+        )
+        XCTAssertEqual(changeCallbacks, 2)
+
+        let secretClipboardItem = ClipboardItem(
+            kind: .text,
+            text: "sk-secret-clipboard-9876",
+            sourceAppName: "Terminal",
+            contentHash: "t3"
+        )
+        let existingSecretResult = store.addFromClipboard(secretClipboardItem)
+        XCTAssertEqual(existingSecretResult, .alreadyExists(secret))
+        let persistedSecret = try XCTUnwrap(store.items.first(where: { $0.id == secret.id }))
+        XCTAssertEqual(persistedSecret.title, "OpenAI Key")
+        XCTAssertEqual(persistedSecret.keyword, "oa")
+        XCTAssertTrue(persistedSecret.isSensitive)
+        XCTAssertTrue(persistedSecret.isPinned)
+        XCTAssertEqual(changeCallbacks, 2)
+
+        // 4. Empty/whitespace text is rejected
+        let blankItem = ClipboardItem(kind: .text, text: "   \n\t  ", contentHash: "t4")
+        XCTAssertEqual(store.addFromClipboard(blankItem), .emptyContent)
+        XCTAssertNil(store.existingSnippet(matchingClipboardItem: blankItem))
+
+        // 5. Non-text items (image & file) are rejected with unsupportedKind
+        let imageItem = ClipboardItem(
+            kind: .image,
+            imageFilename: "shot.png",
+            imageWidth: 800,
+            imageHeight: 600,
+            ocrText: "OCR 文本",
+            contentHash: "i1"
+        )
+        XCTAssertEqual(store.addFromClipboard(imageItem), .unsupportedKind(.image))
+        XCTAssertNil(store.existingSnippet(matchingClipboardItem: imageItem))
+
+        let fileItem = ClipboardItem(
+            kind: .file,
+            filePaths: ["/tmp/demo.txt"],
+            contentHash: "f1"
+        )
+        XCTAssertEqual(store.addFromClipboard(fileItem), .unsupportedKind(.file))
+        XCTAssertNil(store.existingSnippet(matchingClipboardItem: fileItem))
+        XCTAssertEqual(store.items.count, 2)
+        XCTAssertEqual(changeCallbacks, 2)
+
+        // 6. Persists cleanly across encrypted vault reload
+        let reloaded = SnippetStore(vaultURL: vaultURL, saltURL: saltURL, deviceSecretOverride: "device-clip:user")
+        XCTAssertEqual(reloaded.items.count, 2)
+        XCTAssertEqual(reloaded.existingSnippet(matchingClipboardItem: textItem)?.id, addedSnippet.id)
+    }
+
+    func testSaveClipboardAsSecretCreationUpgradeAndIdempotency() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("invokecat-clip-secret-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let vaultURL = tmpDir.appendingPathComponent("snippets.vault")
+        let saltURL = tmpDir.appendingPathComponent("vault.salt")
+        let store = SnippetStore(vaultURL: vaultURL, saltURL: saltURL, deviceSecretOverride: "device-secret:user")
+
+        var changeCallbacks = 0
+        store.onLocalSnippetsChanged = { changeCallbacks += 1 }
+
+        // 1. Add new clipboard text as masked secret with title & keyword
+        let apiKeyItem = ClipboardItem(
+            kind: .text,
+            text: "sk-live-secret-token-7788",
+            sourceAppName: "Safari",
+            contentHash: "s1"
+        )
+        let addedResult = store.saveClipboardAsSecret(apiKeyItem, title: "DeepSeek 密钥", keyword: "ds")
+        guard case .added(let secret) = addedResult else {
+            return XCTFail("Expected .added, got \(addedResult)")
+        }
+        XCTAssertTrue(secret.isSensitive)
+        XCTAssertEqual(secret.title, "DeepSeek 密钥")
+        XCTAssertEqual(secret.keyword, "ds")
+        XCTAssertEqual(secret.maskedPreview, "sk-••••••••7788")
+        XCTAssertEqual(changeCallbacks, 1)
+        // Searchable by title/keyword/Pinyin, NOT by raw secret content
+        XCTAssertEqual(store.search(query: "ds").first?.id, secret.id)
+        XCTAssertEqual(store.search(query: "miyao").first?.id, secret.id)
+        XCTAssertTrue(store.search(query: "7788").isEmpty)
+
+        // 2. Saving again with identical title/keyword is a no-op (.alreadyExists)
+        let unchangedResult = store.saveClipboardAsSecret(apiKeyItem, title: "DeepSeek 密钥", keyword: "ds")
+        XCTAssertEqual(unchangedResult, .alreadyExists(secret))
+        XCTAssertEqual(changeCallbacks, 1)
+
+        // 3. Updating title/keyword on existing secret returns .updatedExisting
+        let renamedResult = store.saveClipboardAsSecret(apiKeyItem, title: "DeepSeek 生产密钥", keyword: "dsprod")
+        guard case .updatedExisting(let renamed) = renamedResult else {
+            return XCTFail("Expected .updatedExisting, got \(renamedResult)")
+        }
+        XCTAssertEqual(renamed.id, secret.id)
+        XCTAssertEqual(renamed.title, "DeepSeek 生产密钥")
+        XCTAssertEqual(renamed.keyword, "dsprod")
+        XCTAssertTrue(renamed.isSensitive)
+        XCTAssertEqual(changeCallbacks, 2)
+
+        // 4. Add untitled secret directly -> displayTitle falls back to "加密条目"
+        let untitledItem = ClipboardItem(kind: .text, text: "6225880199991111", contentHash: "s2")
+        guard case .added(let untitledSecret) = store.saveClipboardAsSecret(untitledItem) else {
+            return XCTFail("Expected .added for untitled secret")
+        }
+        XCTAssertTrue(untitledSecret.isSensitive)
+        XCTAssertEqual(untitledSecret.title, "")
+        XCTAssertEqual(untitledSecret.displayTitle, "加密条目")
+        XCTAssertEqual(changeCallbacks, 3)
+
+        // 5. Upgrade an existing plaintext memo to a masked secret while preserving UUID
+        let cardItem = ClipboardItem(kind: .text, text: "6228480012345678", contentHash: "s3")
+        guard case .added(let plainMemo) = store.addFromClipboard(cardItem) else {
+            return XCTFail("Expected .added for plaintext memo")
+        }
+        XCTAssertFalse(plainMemo.isSensitive)
+        XCTAssertEqual(changeCallbacks, 4)
+
+        let upgradedResult = store.saveClipboardAsSecret(cardItem, title: "农行储蓄卡", keyword: "abc")
+        guard case .updatedExisting(let upgraded) = upgradedResult else {
+            return XCTFail("Expected .updatedExisting when upgrading plaintext memo to secret, got \(upgradedResult)")
+        }
+        XCTAssertEqual(upgraded.id, plainMemo.id)
+        XCTAssertTrue(upgraded.isSensitive)
+        XCTAssertEqual(upgraded.title, "农行储蓄卡")
+        XCTAssertEqual(upgraded.keyword, "abc")
+        XCTAssertEqual(changeCallbacks, 5)
+
+        // 6. Reject empty text, image, and file items
+        XCTAssertEqual(
+            store.saveClipboardAsSecret(ClipboardItem(kind: .text, text: "  \n ", contentHash: "s4"), title: "Empty"),
+            .emptyContent
+        )
+        XCTAssertEqual(
+            store.saveClipboardAsSecret(ClipboardItem(kind: .image, imageFilename: "a.png", contentHash: "s5")),
+            .unsupportedKind(.image)
+        )
+        XCTAssertEqual(
+            store.saveClipboardAsSecret(ClipboardItem(kind: .file, filePaths: ["/tmp/a.txt"], contentHash: "s6")),
+            .unsupportedKind(.file)
+        )
+        XCTAssertEqual(changeCallbacks, 5)
+
+        // 7. Encrypted disk file contains zero plaintext secret and reloads cleanly
+        let rawOnDisk = String(data: try Data(contentsOf: vaultURL), encoding: .utf8) ?? ""
+        XCTAssertFalse(rawOnDisk.contains("sk-live-secret-token-7788"))
+        XCTAssertFalse(rawOnDisk.contains("6228480012345678"))
+
+        let reloaded = SnippetStore(vaultURL: vaultURL, saltURL: saltURL, deviceSecretOverride: "device-secret:user")
+        XCTAssertEqual(reloaded.items.count, 3)
+        let loadedUpgraded = try XCTUnwrap(reloaded.existingSnippet(matchingClipboardItem: cardItem))
+        XCTAssertEqual(loadedUpgraded.id, plainMemo.id)
+        XCTAssertTrue(loadedUpgraded.isSensitive)
+        XCTAssertEqual(loadedUpgraded.title, "农行储蓄卡")
+    }
 }
