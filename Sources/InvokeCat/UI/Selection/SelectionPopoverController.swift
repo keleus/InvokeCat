@@ -79,14 +79,16 @@ final class SelectionPopoverController: NSObject, NSWindowDelegate {
         let settings = AppSettingsStore.shared.data
         lastAnchorPoint = screenPoint
 
-        guard hasSmartMatch || settings.resolvedSelectionAllowSameLanguage else {
-            dismiss(restoreFocus: false)
+        if immediateExpand {
+            if hasSmartMatch {
+                viewModel.activatePendingRequests()
+            }
+            showExpandedPopover(near: screenPoint)
             return
         }
 
-        if immediateExpand {
-            viewModel.activatePendingRequests()
-            showExpandedPopover(near: screenPoint)
+        guard hasSmartMatch || settings.resolvedSelectionAllowSameLanguage else {
+            dismiss(restoreFocus: false)
             return
         }
 
@@ -316,8 +318,10 @@ final class SelectionPopoverController: NSObject, NSWindowDelegate {
                 }
                 return nil
 
-            case 123: // Left Arrow -> Back from secondary menu
+            case 123: // Left Arrow -> Back from secondary menu or return to action menu
                 if self.viewModel.popSubmenu() {
+                    self.resizePanelForCurrentContent()
+                } else if self.viewModel.returnToActionMenu() {
                     self.resizePanelForCurrentContent()
                 }
                 return nil
@@ -327,6 +331,18 @@ final class SelectionPopoverController: NSObject, NSWindowDelegate {
                 let idx = self.viewModel.currentSelectedIndex
                 guard rows.indices.contains(idx) else { return nil }
                 let row = rows[idx]
+
+                if row.id == .actionAISummary {
+                    self.viewModel.triggerAISummary()
+                    self.resizePanelForCurrentContent()
+                    return nil
+                }
+
+                if row.id == .actionManualTranslate {
+                    self.viewModel.triggerManualTranslation()
+                    self.resizePanelForCurrentContent()
+                    return nil
+                }
 
                 if row.opensSubmenu {
                     if self.viewModel.enterSubmenu(for: row) {
@@ -344,6 +360,9 @@ final class SelectionPopoverController: NSObject, NSWindowDelegate {
 
             case 53: // Escape
                 if self.viewModel.popSubmenu() {
+                    self.resizePanelForCurrentContent()
+                } else if self.viewModel.canReturnToActionMenu {
+                    self.viewModel.returnToActionMenu()
                     self.resizePanelForCurrentContent()
                 } else {
                     self.dismiss()

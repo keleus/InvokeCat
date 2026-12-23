@@ -39,9 +39,16 @@ public enum BilibiliTranslateService {
         }
     }
 
+    public static let summarySystemPrompt = "你是一个专业的内容提炼与总结助手。不要翻译原文，不要逐句复述。请严格提炼核心观点，用 1~4 条简洁的要点（以 • 开头）输出，每条尽量精炼，直接输出要点，不要寒暄。"
+
     public static func buildTextPrompt(text: String, targetLanguage: String) -> String {
         let tgtName = canonicalLanguageName(for: targetLanguage)
         return "请将以下文本翻译为\(tgtName)，直接输出翻译结果，不要进行任何解释。\n\n\(text.trimmingCharacters(in: .whitespacesAndNewlines))"
+    }
+
+    public static func buildSummaryPrompt(text: String, targetLanguage: String) -> String {
+        let tgtName = canonicalLanguageName(for: targetLanguage)
+        return "请用简洁清晰的\(tgtName)提炼以下内容的核心要点：\n\n\(text.trimmingCharacters(in: .whitespacesAndNewlines))"
     }
 
     public static func stripThinkTags(_ text: String) -> String {
@@ -67,12 +74,28 @@ public enum BilibiliTranslateService {
         let messages: [[String: Any]] = [
             ["role": "user", "content": prompt]
         ]
-        return try await performStreamRequest(messages: messages, model: model, onChunk: onChunk)
+        return try await performStreamRequest(messages: messages, model: model, temperature: 0.0, onChunk: onChunk)
+    }
+
+    /// Streams concise bullet-point AI summary using Bilibili Index-Translate free public API.
+    public static func streamSummarizeText(
+        text: String,
+        targetLanguage: String = "zh-Hans",
+        model: String = BilibiliTranslateModel.flagship35B.rawValue,
+        onChunk: @escaping @Sendable (String) -> Void
+    ) async throws -> EngineTranslationOutput {
+        let prompt = buildSummaryPrompt(text: text, targetLanguage: targetLanguage)
+        let messages: [[String: Any]] = [
+            ["role": "system", "content": summarySystemPrompt],
+            ["role": "user", "content": prompt]
+        ]
+        return try await performStreamRequest(messages: messages, model: model, temperature: 0.2, onChunk: onChunk)
     }
 
     private static func performStreamRequest(
         messages: [[String: Any]],
         model: String,
+        temperature: Double = 0.0,
         onChunk: @escaping @Sendable (String) -> Void
     ) async throws -> EngineTranslationOutput {
         var request = URLRequest(url: endpointURL)
@@ -84,7 +107,7 @@ public enum BilibiliTranslateService {
         let payload: [String: Any] = [
             "model": model,
             "messages": messages,
-            "temperature": 0.0,
+            "temperature": temperature,
             "max_tokens": 4096,
             "stream": true,
             "chat_template_kwargs": ["enable_thinking": false]

@@ -34,13 +34,44 @@ public enum LLMTranslateService {
         config: Config,
         onChunk: @escaping @Sendable (String) -> Void
     ) async throws -> EngineTranslationOutput {
+        let targetName = LanguageDetector.displayName(for: targetLanguage)
+        let userMessage = "目标语言：\(targetName)\n待翻译内容：\n\(text)"
+        return try await streamCompletion(
+            systemPrompt: config.systemPrompt,
+            userMessage: userMessage,
+            config: config,
+            onChunk: onChunk
+        )
+    }
+
+    /// Streams concise AI summary tokens from an OpenAI-compatible `/chat/completions` endpoint.
+    public static func streamSummarize(
+        text: String,
+        targetLanguage: String = "zh-Hans",
+        config: Config,
+        onChunk: @escaping @Sendable (String) -> Void
+    ) async throws -> EngineTranslationOutput {
+        let userMessage = BilibiliTranslateService.buildSummaryPrompt(text: text, targetLanguage: targetLanguage)
+        return try await streamCompletion(
+            systemPrompt: BilibiliTranslateService.summarySystemPrompt,
+            userMessage: userMessage,
+            config: config,
+            onChunk: onChunk
+        )
+    }
+
+    private static func streamCompletion(
+        systemPrompt: String,
+        userMessage: String,
+        config: Config,
+        onChunk: @escaping @Sendable (String) -> Void
+    ) async throws -> EngineTranslationOutput {
         guard let url = resolvedEndpointURL(from: config.baseURL) else {
             throw NSError(domain: "LLMTranslate", code: -1, userInfo: [
                 NSLocalizedDescriptionKey: "无效的大模型 Base URL"
             ])
         }
 
-        let targetName = LanguageDetector.displayName(for: targetLanguage)
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 45
@@ -49,13 +80,12 @@ public enum LLMTranslateService {
             request.setValue("Bearer \(config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines))", forHTTPHeaderField: "Authorization")
         }
 
-        let userMessage = "目标语言：\(targetName)\n待翻译内容：\n\(text)"
         let body: [String: Any] = [
             "model": config.model,
             "stream": true,
             "temperature": 0.2,
             "messages": [
-                ["role": "system", "content": config.systemPrompt],
+                ["role": "system", "content": systemPrompt],
                 ["role": "user", "content": userMessage]
             ]
         ]

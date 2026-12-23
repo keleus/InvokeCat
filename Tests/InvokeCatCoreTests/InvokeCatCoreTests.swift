@@ -366,6 +366,10 @@ final class InvokeCatCoreTests: XCTestCase {
             "请将以下文本翻译为中文，直接输出翻译结果，不要进行任何解释。\n\nHello"
         )
         XCTAssertEqual(
+            BilibiliTranslateService.buildSummaryPrompt(text: "测试段落", targetLanguage: "zh-Hans"),
+            "请用简洁清晰的中文提炼以下内容的核心要点：\n\n测试段落"
+        )
+        XCTAssertEqual(
             BilibiliTranslateService.stripThinkTags("<think>internal reasoning</think>\n你好世界"),
             "你好世界"
         )

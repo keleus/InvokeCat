@@ -145,7 +145,11 @@ struct SelectionPopoverView: View {
                                     p: p,
                                     onPrimaryAction: {
                                         viewModel.currentSelectedIndex = index
-                                        if row.opensSubmenu {
+                                        if row.id == .actionAISummary {
+                                            viewModel.triggerAISummary()
+                                        } else if row.id == .actionManualTranslate {
+                                            viewModel.triggerManualTranslation()
+                                        } else if row.opensSubmenu {
                                             viewModel.enterSubmenu(for: row)
                                         } else if viewModel.copyRow(row) {
                                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
@@ -159,6 +163,11 @@ struct SelectionPopoverView: View {
                                     }
                                 )
                                 .id(row.id)
+                                .onHover { hovering in
+                                    if hovering && row.isCompactAction {
+                                        viewModel.currentSelectedIndex = index
+                                    }
+                                }
 
                                 if index < viewModel.rows.count - 1 {
                                     MD3Divider()
@@ -251,6 +260,24 @@ struct SelectionPopoverView: View {
 
                 Spacer(minLength: 4)
             } else {
+                if viewModel.canReturnToActionMenu {
+                    Button {
+                        viewModel.returnToActionMenu()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.left")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text("菜单")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        .foregroundStyle(p.onPrimaryContainer)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(p.primaryContainer, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+
                 Text(viewModel.sourceText.replacingOccurrences(of: "\n", with: " "))
                     .font(.system(size: 12.5, weight: .medium))
                     .lineLimit(1)
@@ -259,13 +286,13 @@ struct SelectionPopoverView: View {
 
                 Spacer(minLength: 4)
 
-                if let lang = viewModel.languageResult {
+                if let lang = viewModel.languageResult, viewModel.translationTriggered || viewModel.isForeignLanguage {
                     MD3ChipBadge(
                         text: "\(LanguageDetector.displayName(for: lang.detectedCode)) → \(LanguageDetector.displayName(for: lang.targetCode))"
                     )
                 }
 
-                if !viewModel.translationTriggered && viewModel.hasAnyConfiguredTranslationChannel {
+                if !viewModel.translationTriggered && !viewModel.isShowingActionMenu && viewModel.hasAnyConfiguredTranslationChannel {
                     Button("翻译") {
                         viewModel.triggerManualTranslation()
                     }
@@ -292,18 +319,20 @@ struct SelectionPopoverView: View {
             if viewModel.rows.count > 1 {
                 MD3KeyHint("↑↓", "选择")
             }
-            MD3KeyHint("↩", "复制")
+            MD3KeyHint("↩", viewModel.isShowingActionMenu ? "执行" : "复制")
             if viewModel.translationTriggered && !viewModel.isInSubmenu && viewModel.availableChannels.count > 1 {
                 MD3KeyHint("Tab", "渠道")
             }
             if viewModel.isInSubmenu {
                 MD3KeyHint("→", "继续")
                 MD3KeyHint("←", "返回")
+            } else if viewModel.canReturnToActionMenu {
+                MD3KeyHint("←", "返回菜单")
             }
 
             Spacer(minLength: 4)
 
-            if !viewModel.isInSubmenu {
+            if !viewModel.isInSubmenu && !viewModel.isShowingActionMenu {
                 Button {
                     if viewModel.copySourceAsBase64() {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
@@ -383,6 +412,86 @@ private struct SelectionRowItem: View {
     }
 
     var body: some View {
+        if row.isCompactAction {
+            compactActionBody
+        } else {
+            standardRowBody
+        }
+    }
+
+    private var compactActionBody: some View {
+        HStack(spacing: 8) {
+            Button(action: onPrimaryAction) {
+                HStack(spacing: 10) {
+                    if let iconName = row.iconName {
+                        Image(systemName: iconName)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(isSelected ? p.primary : p.onSurfaceVariant)
+                            .frame(width: 24, height: 24)
+                            .background(
+                                Circle()
+                                    .fill(isSelected ? p.primaryContainer : p.surfaceContainer)
+                            )
+                    }
+
+                    Text(row.title)
+                        .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? p.onSecondaryContainer : p.onSurface)
+                        .lineLimit(1)
+
+                    Spacer(minLength: 8)
+
+                    if isCopied {
+                        Label("已复制", systemImage: "checkmark.circle.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(p.success)
+                    } else if let subtitle = row.subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.system(size: 11, design: row.id == .copyAsBase64 ? .monospaced : .default))
+                            .foregroundStyle(p.onSurfaceMuted)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+
+                    if row.opensSubmenu {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(isSelected ? p.primary : p.onSurfaceMuted)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if row.allowsSubmenu && !row.opensSubmenu && row.copyValue != nil {
+                Button(action: onOpenSubmenu) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(isSelected ? p.primary : p.onSurfaceMuted)
+                        .frame(width: 24, height: 24)
+                        .background(
+                            isSelected ? p.surfaceContainerLowest.opacity(0.7) : Color.clear,
+                            in: Circle()
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("继续编解码 (→)")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(isSelected ? p.secondaryContainer.opacity(0.55) : Color.clear)
+        .overlay(alignment: .leading) {
+            if isSelected {
+                Rectangle()
+                    .fill(p.primary)
+                    .frame(width: 3)
+            }
+        }
+    }
+
+    private var standardRowBody: some View {
         HStack(spacing: 8) {
             Button(action: onPrimaryAction) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -489,7 +598,7 @@ private struct SelectionRowItem: View {
         switch row.id {
         case .autoDecode:
             return "\(row.badge) · \(row.title)"
-        case .translation, .copyAsBase64, .openMoreTransforms:
+        case .translation, .aiSummary, .actionAISummary, .actionManualTranslate, .copyAsBase64, .openMoreTransforms:
             return row.title
         case .submenuTransform:
             return "\(row.badge) · \(row.title)"

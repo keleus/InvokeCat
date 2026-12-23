@@ -1210,20 +1210,22 @@ struct SettingsView: View {
                     }
                 }
 
-                MD3Divider()
+                if store.data.resolvedTriggerMode == .hoverIcon || store.data.resolvedTriggerMode == .clickIcon {
+                    MD3Divider()
 
-                MD3SettingsRow(title: "同语言文本也触发划词浮窗", subtitle: "关闭时仅在选中外语或可解码密文时弹出（中文默认不触发）", p: p) {
-                    Toggle(
-                        "",
-                        isOn: Binding(
-                            get: { store.data.resolvedSelectionAllowSameLanguage },
-                            set: { store.data.selectionAllowSameLanguage = $0 }
+                    MD3SettingsRow(title: "同语言文本也显示悬浮图标", subtitle: "关闭时仅在选中外语或可解码密文时弹出；开启后中文也可展开快捷菜单（AI 总结 / 编解码）", p: p) {
+                        Toggle(
+                            "",
+                            isOn: Binding(
+                                get: { store.data.resolvedSelectionAllowSameLanguage },
+                                set: { store.data.selectionAllowSameLanguage = $0 }
+                            )
                         )
-                    )
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .tint(p.primary)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .tint(p.primary)
+                    }
                 }
 
                 MD3Divider()
