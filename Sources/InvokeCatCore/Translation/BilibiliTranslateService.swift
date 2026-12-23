@@ -44,11 +44,6 @@ public enum BilibiliTranslateService {
         return "请将以下文本翻译为\(tgtName)，直接输出翻译结果，不要进行任何解释。\n\n\(text.trimmingCharacters(in: .whitespacesAndNewlines))"
     }
 
-    public static func buildImagePrompt(targetLanguage: String) -> String {
-        let tgtName = canonicalLanguageName(for: targetLanguage)
-        return "请将图片中的文本翻译为\(tgtName)，直接输出翻译结果，不要进行任何解释。"
-    }
-
     public static func stripThinkTags(_ text: String) -> String {
         var result = text
         if let range = result.range(of: "</think>") {
@@ -71,26 +66,6 @@ public enum BilibiliTranslateService {
         let prompt = buildTextPrompt(text: text, targetLanguage: targetLanguage)
         let messages: [[String: Any]] = [
             ["role": "user", "content": prompt]
-        ]
-        return try await performStreamRequest(messages: messages, model: model, onChunk: onChunk)
-    }
-
-    /// Streams direct multimodal image translation (no OCR needed) from Bilibili Index-Translate.
-    public static func streamTranslateImage(
-        imageData: Data,
-        mimeType: String = "image/jpeg",
-        targetLanguage: String,
-        model: String = BilibiliTranslateModel.flagship35B.rawValue,
-        onChunk: @escaping @Sendable (String) -> Void
-    ) async throws -> EngineTranslationOutput {
-        let dataURL = "data:\(mimeType);base64,\(imageData.base64EncodedString())"
-        let promptText = buildImagePrompt(targetLanguage: targetLanguage)
-        let contentParts: [[String: Any]] = [
-            ["type": "text", "text": promptText],
-            ["type": "image_url", "image_url": ["url": dataURL]]
-        ]
-        let messages: [[String: Any]] = [
-            ["role": "user", "content": contentParts]
         ]
         return try await performStreamRequest(messages: messages, model: model, onChunk: onChunk)
     }

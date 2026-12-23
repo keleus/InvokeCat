@@ -65,6 +65,7 @@ public struct SyncableSettingsPayload: Codable, Equatable, Sendable {
     public var selectionHoverToTrigger: Bool
     public var selectionUseCmdCFallback: Bool
     public var showBubbleForSameLanguage: Bool
+    public var selectionAllowSameLanguage: Bool?
     public var excludedBundleIDs: [String]
 
     // Target language override
@@ -94,6 +95,7 @@ public struct SyncableSettingsPayload: Codable, Equatable, Sendable {
         self.selectionHoverToTrigger = settings.resolvedHoverToTrigger
         self.selectionUseCmdCFallback = settings.selectionUseCmdCFallback
         self.showBubbleForSameLanguage = settings.showBubbleForSameLanguage
+        self.selectionAllowSameLanguage = settings.resolvedSelectionAllowSameLanguage
         self.excludedBundleIDs = settings.excludedBundleIDs
         self.targetLanguageOverride = settings.targetLanguageOverride
         self.dictionaryEnabled = settings.dictionaryEnabled
@@ -122,6 +124,7 @@ public struct SyncableSettingsPayload: Codable, Equatable, Sendable {
         target.selectionHoverToTrigger = selectionHoverToTrigger
         target.selectionUseCmdCFallback = selectionUseCmdCFallback
         target.showBubbleForSameLanguage = showBubbleForSameLanguage
+        target.selectionAllowSameLanguage = selectionAllowSameLanguage ?? false
         target.excludedBundleIDs = excludedBundleIDs
         target.targetLanguageOverride = targetLanguageOverride
         target.dictionaryEnabled = dictionaryEnabled

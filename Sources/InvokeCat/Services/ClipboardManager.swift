@@ -14,7 +14,12 @@ final class ClipboardManager: ObservableObject {
     private var suppressUntil: Date = .distantPast
     private let historyFileURL: URL
     private let imagesDirectoryURL: URL
-    private let thumbnailCache = NSCache<NSString, NSImage>()
+    private let thumbnailCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 40
+        cache.totalCostLimit = 8 * 1024 * 1024
+        return cache
+    }()
 
     private static let ignoredPasteboardTypes: Set<String> = [
         "org.nspasteboard.TransientType",
@@ -39,6 +44,7 @@ final class ClipboardManager: ObservableObject {
             self?.checkPasteboard()
         }
         if let timer {
+            timer.tolerance = 0.2
             RunLoop.main.add(timer, forMode: .common)
         }
     }
@@ -101,6 +107,17 @@ final class ClipboardManager: ObservableObject {
         return NSImage(contentsOf: url)
     }
 
+    /// Returns a downsampled preview image sized for the clipboard preview pane so large Retina screenshots
+    /// don't decode multi-megabyte full-resolution bitmaps into memory just for previewing.
+    func loadPreviewImage(for item: ClipboardItem, maxPixelSize: Int = 960) -> NSImage? {
+        thumbnail(for: item, maxPixelSize: maxPixelSize) ?? loadImage(for: item)
+    }
+
+    /// Releases cached image thumbnails and previews (e.g. when the launcher panel goes idle).
+    func clearThumbnailCache() {
+        thumbnailCache.removeAllObjects()
+    }
+
     /// Returns a fast cached downsampled thumbnail for image rows in the clipboard list.
     func thumbnail(for item: ClipboardItem, maxPixelSize: Int = 72) -> NSImage? {
         guard let filename = item.imageFilename else { return nil }
@@ -121,7 +138,8 @@ final class ClipboardManager: ObservableObject {
             return nil
         }
         let image = NSImage(cgImage: cgThumb, size: NSSize(width: cgThumb.width, height: cgThumb.height))
-        thumbnailCache.setObject(image, forKey: key)
+        let byteCost = cgThumb.width * cgThumb.height * 4
+        thumbnailCache.setObject(image, forKey: key, cost: byteCost)
         return image
     }
 
@@ -327,21 +345,9 @@ final class ClipboardManager: ObservableObject {
                     contentHash: hash
                 )
                 insertOrPromote(item)
-                scheduleOCR(for: item)
             } catch {
                 NSLog("[InvokeCat] Failed to save clipboard image: \(error)")
             }
-        }
-    }
-
-    private func scheduleOCR(for item: ClipboardItem) {
-        guard item.kind == .image, let url = imageURL(for: item) else { return }
-        let targetID = item.id
-        ImageOCRService.recognizeText(at: url) { [weak self] recognized in
-            guard let self,
-                  let idx = self.items.firstIndex(where: { $0.id == targetID }) else { return }
-            self.items[idx].ocrText = recognized
-            self.saveHistory()
         }
     }
 
@@ -414,10 +420,6 @@ final class ClipboardManager: ObservableObject {
         items = decoded.sorted { lhs, rhs in
             if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
             return lhs.createdAt > rhs.createdAt
-        }
-        // Backfill offline OCR for existing saved images that haven't been indexed yet
-        for item in items where item.kind == .image && item.ocrText == nil {
-            scheduleOCR(for: item)
         }
     }
 

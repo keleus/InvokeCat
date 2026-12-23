@@ -11,8 +11,11 @@ final class LauncherWindowController: NSObject, NSWindowDelegate {
     private var mountedStyle: WindowSurfaceStyle?
     private var mountedContentSize: NSSize = .zero
     private var localKeyMonitor: Any?
+    private var idleReleaseWorkItem: DispatchWorkItem?
     private var previousApp: NSRunningApplication?
     var onOpenSettings: ((SettingsTab) -> Void)?
+
+    private static let idleReleaseDelay: TimeInterval = 180
 
     private override init() {
         super.init()
@@ -31,6 +34,8 @@ final class LauncherWindowController: NSObject, NSWindowDelegate {
     }
 
     func show(mode: LauncherMode) {
+        idleReleaseWorkItem?.cancel()
+        idleReleaseWorkItem = nil
         SelectionPopoverController.shared.dismiss(restoreFocus: false)
 
         if !isVisible {
@@ -38,7 +43,7 @@ final class LauncherWindowController: NSObject, NSWindowDelegate {
             previousApp = (front?.bundleIdentifier != Bundle.main.bundleIdentifier) ? front : nil
         }
 
-        AppSearchService.shared.refresh()
+        AppSearchService.shared.refreshIfNeeded()
         viewModel.reset(mode: mode)
 
         let screen = AdaptiveWindowMetrics.activeScreen()
@@ -46,6 +51,7 @@ final class LauncherWindowController: NSObject, NSWindowDelegate {
         let desiredStyle = AppSettingsStore.shared.data.resolvedSurfaceStyle
         if panel == nil || mountedStyle != desiredStyle {
             panel?.delegate = nil
+            panel?.contentView = nil
             panel?.orderOut(nil)
             panel = nil
             createPanel(contentSize: desiredSize)
@@ -158,6 +164,7 @@ final class LauncherWindowController: NSObject, NSWindowDelegate {
             return
         }
         panel.orderOut(nil)
+        scheduleIdleRelease()
 
         if restoreFocus, let targetApp = previousApp, !targetApp.isTerminated {
             if NSApp.isActive {
@@ -168,6 +175,29 @@ final class LauncherWindowController: NSObject, NSWindowDelegate {
             }
         }
         previousApp = nil
+    }
+
+    private func scheduleIdleRelease() {
+        idleReleaseWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.releaseIdlePanel()
+        }
+        idleReleaseWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.idleReleaseDelay, execute: work)
+    }
+
+    private func releaseIdlePanel() {
+        idleReleaseWorkItem = nil
+        guard !isVisible else { return }
+        if let existing = panel {
+            existing.delegate = nil
+            existing.contentView = nil
+            existing.orderOut(nil)
+        }
+        panel = nil
+        mountedStyle = nil
+        mountedContentSize = .zero
+        ClipboardManager.shared.clearThumbnailCache()
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -367,13 +397,6 @@ final class LauncherWindowController: NSObject, NSWindowDelegate {
                 viewModel.closeClipboardActionMenu()
                 focusSearchField()
             }
-
-        case .translateImage:
-            viewModel.closeClipboardActionMenu()
-            if let item = viewModel.selectedClipboardItem {
-                viewModel.translateClipboardImage(item)
-            }
-            focusSearchField()
 
         case .revealInFinder:
             viewModel.closeClipboardActionMenu()

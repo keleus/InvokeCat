@@ -4,7 +4,6 @@ public enum ClipboardFilterKey: String, CaseIterable, Equatable, Hashable, Senda
     case app
     case type
     case pin
-    case ocr
     case time
 
     public var displayName: String {
@@ -12,7 +11,6 @@ public enum ClipboardFilterKey: String, CaseIterable, Equatable, Hashable, Senda
         case .app: return "应用"
         case .type: return "类型"
         case .pin: return "置顶"
-        case .ocr: return "OCR"
         case .time: return "时间"
         }
     }
@@ -22,7 +20,6 @@ public enum ClipboardFilterKey: String, CaseIterable, Equatable, Hashable, Senda
         case .app: return "app="
         case .type: return "type="
         case .pin: return "pin="
-        case .ocr: return "ocr="
         case .time: return "time="
         }
     }
@@ -35,8 +32,6 @@ public enum ClipboardFilterKey: String, CaseIterable, Equatable, Hashable, Senda
             return .type
         case "pin", "pinned":
             return .pin
-        case "ocr":
-            return .ocr
         case "time", "date":
             return .time
         default:
@@ -92,12 +87,12 @@ public struct ClipboardSearchQuery: Equatable, Sendable {
         filters.isEmpty && keywords.isEmpty
     }
 
-    /// Parses a GitLab-style clipboard search query into structured filters and plain content/OCR keywords.
+    /// Parses a GitLab-style clipboard search query into structured filters and plain content keywords.
     ///
     /// Examples:
-    /// - `hello world` -> searches content & OCR for both `hello` AND `world` (never matches app name)
-    /// - `app=Chrome react` -> sourceApp matches `Chrome` AND content/OCR contains `react`
-    /// - `app="Google Chrome" type=image 发票` -> quoted app name + image kind + OCR contains `发票`
+    /// - `hello world` -> searches content for both `hello` AND `world` (never matches app name)
+    /// - `app=Chrome react` -> sourceApp matches `Chrome` AND content contains `react`
+    /// - `app="Google Chrome" type=image` -> quoted app name + image kind
     /// - `app!=WeChat pin=true` -> excludes WeChat AND pinned items only
     public static func parse(_ input: String) -> ClipboardSearchQuery {
         var filters: [ClipboardFilterToken] = []
@@ -199,7 +194,7 @@ public struct ClipboardSearchQuery: Equatable, Sendable {
             }
         }
 
-        // 2. Default plain keywords: ONLY search content and corresponding OCR result (AND)
+        // 2. Default plain keywords: ONLY search content (AND)
         // Supports direct contiguous substring AND contiguous Chinese Pinyin / initials matching.
         if !keywords.isEmpty {
             let rawContent = item.searchableText
@@ -307,12 +302,6 @@ public struct ClipboardSearchQuery: Equatable, Sendable {
             return matchesType(filter.value, item: item)
         case .pin:
             return matchesPin(filter.value, item: item)
-        case .ocr:
-            guard item.kind == .image, let ocr = item.ocrText, !ocr.isEmpty else { return false }
-            if ocr.lowercased().contains(filter.value.lowercased()) {
-                return true
-            }
-            return PinyinEngine.matchesContiguously(query: filter.value, in: ocr)
         case .time:
             return matchesTime(filter.value, item: item, now: now, calendar: calendar)
         }

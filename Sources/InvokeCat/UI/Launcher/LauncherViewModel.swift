@@ -69,7 +69,6 @@ enum ClipboardActionKind: Equatable, Hashable {
     case copyOnly
     case addAsMemo
     case addAsSecret
-    case translateImage
     case revealInFinder
     case togglePin
     case deleteItem
@@ -106,7 +105,6 @@ final class LauncherViewModel: ObservableObject {
     @Published var filteredSnippets: [SnippetItem] = []
     @Published private(set) var savedSnippetsByNormalizedContent: [String: SnippetItem] = [:]
     @Published var numeralModeItems: [LauncherResultItem] = []
-    @Published var imageTranslationStates: [UUID: TranslationEngineState] = [:]
     @Published var selectedIndex: Int = 0
     @Published var toast: LauncherToast?
     @Published var focusRequestID: UUID = UUID()
@@ -135,7 +133,6 @@ final class LauncherViewModel: ObservableObject {
     @Published var revealedSnippetIDs: Set<UUID> = []
 
     private var cancellables = Set<AnyCancellable>()
-    private var imageTranslationTasks: [UUID: Task<Void, Never>] = [:]
 
     init() {
         AppSearchService.shared.$apps
@@ -564,9 +561,6 @@ final class LauncherViewModel: ObservableObject {
                         detail: nil
                     )
                 }
-
-        case .ocr:
-            return []
         }
     }
 
@@ -728,18 +722,6 @@ final class LauncherViewModel: ObservableObject {
                     requiresConfirmation: false,
                     confirmationTitle: nil,
                     dividerBefore: false
-                ))
-            } else if item.kind == .image {
-                actions.append(ClipboardMenuAction(
-                    kind: .translateImage,
-                    title: imageTranslationStates[item.id] == nil ? "Bilibili 翻译图片" : "重新翻译图片",
-                    subtitle: nil,
-                    icon: "character.book.closed",
-                    shortcut: nil,
-                    isDestructive: false,
-                    requiresConfirmation: false,
-                    confirmationTitle: nil,
-                    dividerBefore: true
                 ))
             } else if item.kind == .file, !(item.filePaths ?? []).isEmpty {
                 actions.append(ClipboardMenuAction(
@@ -1092,89 +1074,6 @@ final class LauncherViewModel: ObservableObject {
                 self?.toast = nil
             }
         }
-    }
-
-    func translateClipboardImage(_ item: ClipboardItem) {
-        guard item.kind == .image,
-              let url = ClipboardManager.shared.imageURL(for: item) else {
-            return
-        }
-
-        imageTranslationTasks[item.id]?.cancel()
-        imageTranslationStates[item.id] = .loading
-
-        let itemID = item.id
-        let targetLang = AppSettingsStore.shared.effectiveTargetLanguageCode
-        let model = AppSettingsStore.shared.data.resolvedBilibiliModel.rawValue
-
-        let task = Task { [weak self] in
-            let weakSelf = self
-            do {
-                let (encodedData, mime) = try Self.prepareImageForUpload(at: url)
-                let output = try await BilibiliTranslateService.streamTranslateImage(
-                    imageData: encodedData,
-                    mimeType: mime,
-                    targetLanguage: targetLang,
-                    model: model
-                ) { partial in
-                    Task { @MainActor in
-                        weakSelf?.imageTranslationStates[itemID] = .streaming(partial)
-                    }
-                }
-                guard !Task.isCancelled else { return }
-                weakSelf?.imageTranslationStates[itemID] = .success(output)
-            } catch {
-                guard !Task.isCancelled else { return }
-                weakSelf?.imageTranslationStates[itemID] = .failure(error.localizedDescription)
-            }
-        }
-        imageTranslationTasks[item.id] = task
-    }
-
-    private static func prepareImageForUpload(at url: URL) throws -> (Data, String) {
-        let raw = try Data(contentsOf: url)
-        guard let img = NSImage(data: raw),
-              let tiff = img.tiffRepresentation,
-              let rep = NSBitmapImageRep(data: tiff) else {
-            return (raw, "image/png")
-        }
-
-        let maxDim: CGFloat = 1600
-        let w = CGFloat(rep.pixelsWide)
-        let h = CGFloat(rep.pixelsHigh)
-        let scale = min(1.0, maxDim / max(w, h))
-
-        let finalRep: NSBitmapImageRep
-        if scale < 1.0 {
-            let newW = max(1, Int(w * scale))
-            let newH = max(1, Int(h * scale))
-            let resized = NSBitmapImageRep(
-                bitmapDataPlanes: nil,
-                pixelsWide: newW,
-                pixelsHigh: newH,
-                bitsPerSample: 8,
-                samplesPerPixel: 4,
-                hasAlpha: true,
-                isPlanar: false,
-                colorSpaceName: .deviceRGB,
-                bytesPerRow: 0,
-                bitsPerPixel: 0
-            )!
-            resized.size = NSSize(width: newW, height: newH)
-            NSGraphicsContext.saveGraphicsState()
-            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: resized)
-            NSGraphicsContext.current?.imageInterpolation = .high
-            img.draw(in: NSRect(x: 0, y: 0, width: newW, height: newH))
-            NSGraphicsContext.restoreGraphicsState()
-            finalRep = resized
-        } else {
-            finalRep = rep
-        }
-
-        if let jpeg = finalRep.representation(using: .jpeg, properties: [.compressionFactor: 0.85]) {
-            return (jpeg, "image/jpeg")
-        }
-        return (raw, "image/png")
     }
 
     private func extractPrefixedPayload(_ input: String, prefixes: [String]) -> String? {

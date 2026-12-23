@@ -13,7 +13,6 @@ public struct ClipboardItem: Identifiable, Codable, Equatable, Sendable {
     public let imageFilename: String?
     public let imageWidth: Int?
     public let imageHeight: Int?
-    public var ocrText: String?
     public let filePaths: [String]?
     public let sourceAppName: String?
     public let sourceAppBundleID: String?
@@ -28,7 +27,6 @@ public struct ClipboardItem: Identifiable, Codable, Equatable, Sendable {
         imageFilename: String? = nil,
         imageWidth: Int? = nil,
         imageHeight: Int? = nil,
-        ocrText: String? = nil,
         filePaths: [String]? = nil,
         sourceAppName: String? = nil,
         sourceAppBundleID: String? = nil,
@@ -42,7 +40,6 @@ public struct ClipboardItem: Identifiable, Codable, Equatable, Sendable {
         self.imageFilename = imageFilename
         self.imageWidth = imageWidth
         self.imageHeight = imageHeight
-        self.ocrText = ocrText
         self.filePaths = filePaths
         self.sourceAppName = sourceAppName
         self.sourceAppBundleID = sourceAppBundleID
@@ -78,7 +75,7 @@ public struct ClipboardItem: Identifiable, Codable, Equatable, Sendable {
         case .text:
             return text ?? ""
         case .image:
-            return ocrText ?? ""
+            return ""
         case .file:
             return (filePaths ?? []).joined(separator: "\n")
         }

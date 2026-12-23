@@ -294,20 +294,6 @@ final class SelectionActionViewModel: ObservableObject {
             }
         }
 
-        // 3. Fallback preview row when input has neither auto-decode nor translation (so body is never empty)
-        if !hasAutoDecode && !translationTriggered {
-            let base64Value = Base64Codec.encode(sourceText)
-            result.append(SelectionActionRow(
-                id: .copyAsBase64,
-                badge: "Base64",
-                title: "Base64 编码",
-                content: base64Value,
-                copyValue: base64Value,
-                allowsSubmenu: true,
-                submenuSourceLabel: "Base64 编码"
-            ))
-        }
-
         return result
     }
 

@@ -125,57 +125,66 @@ struct SelectionPopoverView: View {
 
             MD3Divider()
 
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(viewModel.rows.enumerated()), id: \.element.id) { index, row in
-                            SelectionRowItem(
-                                row: row,
-                                isSelected: index == viewModel.currentSelectedIndex,
-                                isSingleRow: isSingleRow,
-                                isCopied: viewModel.copiedRowID == row.id,
-                                p: p,
-                                onPrimaryAction: {
-                                    viewModel.currentSelectedIndex = index
-                                    if row.opensSubmenu {
-                                        viewModel.enterSubmenu(for: row)
-                                    } else if viewModel.copyRow(row) {
-                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
-                                            onDismiss()
+            if viewModel.rows.isEmpty {
+                Text("当前文本与目标语言相同，可点击右上角「翻译」或下方编码工具")
+                    .font(.system(size: 12))
+                    .foregroundStyle(p.onSurfaceMuted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(viewModel.rows.enumerated()), id: \.element.id) { index, row in
+                                SelectionRowItem(
+                                    row: row,
+                                    isSelected: index == viewModel.currentSelectedIndex,
+                                    isSingleRow: isSingleRow,
+                                    isCopied: viewModel.copiedRowID == row.id,
+                                    p: p,
+                                    onPrimaryAction: {
+                                        viewModel.currentSelectedIndex = index
+                                        if row.opensSubmenu {
+                                            viewModel.enterSubmenu(for: row)
+                                        } else if viewModel.copyRow(row) {
+                                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
+                                                onDismiss()
+                                            }
                                         }
+                                    },
+                                    onOpenSubmenu: {
+                                        viewModel.currentSelectedIndex = index
+                                        viewModel.enterSubmenu(for: row)
                                     }
-                                },
-                                onOpenSubmenu: {
-                                    viewModel.currentSelectedIndex = index
-                                    viewModel.enterSubmenu(for: row)
-                                }
-                            )
-                            .id(row.id)
+                                )
+                                .id(row.id)
 
-                            if index < viewModel.rows.count - 1 {
-                                MD3Divider()
-                                    .padding(.horizontal, 16)
+                                if index < viewModel.rows.count - 1 {
+                                    MD3Divider()
+                                        .padding(.horizontal, 16)
+                                }
                             }
                         }
                     }
-                }
-                .scrollIndicators(.hidden)
-                .scrollContentBackground(.hidden)
-                .onChange(of: viewModel.currentSelectedIndex) { _, newIdx in
-                    let current = viewModel.rows
-                    if current.indices.contains(newIdx) {
-                        withAnimation(.easeOut(duration: 0.08)) {
-                            proxy.scrollTo(current[newIdx].id, anchor: .center)
+                    .scrollIndicators(.hidden)
+                    .scrollContentBackground(.hidden)
+                    .onChange(of: viewModel.currentSelectedIndex) { _, newIdx in
+                        let current = viewModel.rows
+                        if current.indices.contains(newIdx) {
+                            withAnimation(.easeOut(duration: 0.08)) {
+                                proxy.scrollTo(current[newIdx].id, anchor: .center)
+                            }
+                        }
+                    }
+                    .onChange(of: viewModel.submenuStack.count) { _, _ in
+                        if let first = viewModel.rows.first {
+                            proxy.scrollTo(first.id, anchor: .top)
                         }
                     }
                 }
-                .onChange(of: viewModel.submenuStack.count) { _, _ in
-                    if let first = viewModel.rows.first {
-                        proxy.scrollTo(first.id, anchor: .top)
-                    }
-                }
+                .frame(maxHeight: scrollMaxHeight)
             }
-            .frame(maxHeight: scrollMaxHeight)
 
             MD3Divider()
             footerBar(p)

@@ -79,14 +79,14 @@ final class SelectionPopoverController: NSObject, NSWindowDelegate {
         let settings = AppSettingsStore.shared.data
         lastAnchorPoint = screenPoint
 
-        if immediateExpand {
-            viewModel.activatePendingRequests()
-            showExpandedPopover(near: screenPoint)
+        guard hasSmartMatch || settings.resolvedSelectionAllowSameLanguage else {
+            dismiss(restoreFocus: false)
             return
         }
 
-        guard hasSmartMatch || settings.showBubbleForSameLanguage else {
-            dismiss(restoreFocus: false)
+        if immediateExpand {
+            viewModel.activatePendingRequests()
+            showExpandedPopover(near: screenPoint)
             return
         }
 
@@ -105,6 +105,7 @@ final class SelectionPopoverController: NSObject, NSWindowDelegate {
         viewModel.cancelAll()
         if let existing = panel {
             existing.delegate = nil
+            existing.contentView = nil
             existing.orderOut(nil)
         }
         panel = nil
@@ -124,6 +125,8 @@ final class SelectionPopoverController: NSObject, NSWindowDelegate {
     private func showCircularButton(near point: NSPoint) {
         autoHideWorkItem?.cancel()
         removeKeyMonitor()
+        panel?.delegate = nil
+        panel?.contentView = nil
         panel?.orderOut(nil)
         isShowingCircle = true
 
@@ -173,6 +176,7 @@ final class SelectionPopoverController: NSObject, NSWindowDelegate {
         autoHideWorkItem = nil
         removeKeyMonitor()
         panel?.delegate = nil
+        panel?.contentView = nil
         panel?.orderOut(nil)
         isShowingCircle = false
 

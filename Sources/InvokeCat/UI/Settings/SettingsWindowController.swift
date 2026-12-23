@@ -86,6 +86,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        if let closedWindow = window {
+            closedWindow.delegate = nil
+            closedWindow.contentView = nil
+        }
+        window = nil
+
         // Hide Dock icon again once Settings & Onboarding are both closed
         DispatchQueue.main.async {
             if !self.hasOpenWindow && !OnboardingWindowController.shared.hasOpenWindow {

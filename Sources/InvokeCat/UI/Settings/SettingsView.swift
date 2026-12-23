@@ -37,7 +37,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .snippets: return "本地 AES-256-GCM 加密存储银行卡、API Key 与备忘，主启动器可直接搜索"
         case .selection: return "触发方式（悬停 / 点击 / 鼠标长按 / 快捷键）与按应用禁用"
         case .translation: return "管理内置词典、Bilibili、Google 与自定义多大模型渠道"
-        case .clipboard: return "历史记录容量、自动粘贴、图片 OCR 与数据管理"
+        case .clipboard: return "历史记录容量、自动粘贴与数据管理"
         case .sync: return "端到端加密同步偏好设置与常用词（支持 iCloud Drive 与自定义网盘目录）"
         }
     }
@@ -1210,16 +1210,20 @@ struct SettingsView: View {
                     }
                 }
 
-                if store.data.resolvedTriggerMode == .hoverIcon || store.data.resolvedTriggerMode == .clickIcon {
-                    MD3Divider()
+                MD3Divider()
 
-                    MD3SettingsRow(title: "同语言文本也显示悬浮图标", subtitle: "方便随时进行 Base64 / URL 等编解码", p: p) {
-                        Toggle("", isOn: $store.data.showBubbleForSameLanguage)
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                            .tint(p.primary)
-                    }
+                MD3SettingsRow(title: "同语言文本也触发划词浮窗", subtitle: "关闭时仅在选中外语或可解码密文时弹出（中文默认不触发）", p: p) {
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { store.data.resolvedSelectionAllowSameLanguage },
+                            set: { store.data.selectionAllowSameLanguage = $0 }
+                        )
+                    )
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .tint(p.primary)
                 }
 
                 MD3Divider()
@@ -1607,7 +1611,7 @@ struct SettingsView: View {
     private func clipboardContent(_ p: MD3Palette) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             MD3SettingsCard(title: "记录与粘贴", p: p) {
-                MD3SettingsRow(title: "后台记录剪切板历史", subtitle: "支持文本、图片（自动离线 OCR 搜索）与文件", p: p) {
+                MD3SettingsRow(title: "后台记录剪切板历史", subtitle: "支持文本、图片与文件", p: p) {
                     Toggle("", isOn: $store.data.clipboardEnabled)
                         .labelsHidden()
                         .toggleStyle(.switch)

@@ -7,6 +7,26 @@ private enum SecretPromptField: Hashable {
     case keyword
 }
 
+private enum LauncherDateFormatters {
+    static let shortDateTime: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MM-dd HH:mm"
+        return fmt
+    }()
+
+    static func relativeTimeString(from date: Date) -> String {
+        let diff = Int(Date().timeIntervalSince(date))
+        if diff < 60 { return "刚刚" }
+        if diff < 3600 { return "\(diff / 60)m" }
+        if diff < 86400 { return "\(diff / 3600)h" }
+        return "\(diff / 86400)d"
+    }
+
+    static func formattedDate(_ date: Date) -> String {
+        shortDateTime.string(from: date)
+    }
+}
+
 struct LauncherView: View {
     @ObservedObject var viewModel: LauncherViewModel
     let onExecuteSearchItem: (LauncherResultItem, Bool) -> Void
@@ -25,60 +45,87 @@ struct LauncherView: View {
     var body: some View {
         let p = MD3Palette(colorScheme)
         VStack(spacing: 0) {
-            topSearchBar(p)
+            LauncherTopSearchBar(
+                viewModel: viewModel,
+                isSearchFocused: $isSearchFocused,
+                p: p
+            )
             if viewModel.mode == .clipboard {
-                clipboardFilterBar(p)
+                LauncherClipboardFilterBar(
+                    viewModel: viewModel,
+                    onFocusSearchFieldEnd: onFocusSearchFieldEnd,
+                    p: p
+                )
             }
             MD3Divider()
 
             Group {
                 switch viewModel.mode {
                 case .search:
-                    searchResultsBody(p)
+                    LauncherSearchResultsView(
+                        viewModel: viewModel,
+                        onExecuteSearchItem: onExecuteSearchItem,
+                        p: p
+                    )
                 case .clipboard:
-                    clipboardSplitBody(p)
+                    LauncherClipboardSplitView(
+                        viewModel: viewModel,
+                        onPasteClipboardItem: onPasteClipboardItem,
+                        p: p
+                    )
                 case .chineseNumeral:
-                    chineseNumeralBody(p)
+                    LauncherChineseNumeralView(
+                        viewModel: viewModel,
+                        onExecuteSearchItem: onExecuteSearchItem,
+                        p: p
+                    )
                 case .snippets:
-                    snippetsSplitBody(p)
+                    LauncherSnippetsSplitView(
+                        viewModel: viewModel,
+                        onPasteSnippetItem: onPasteSnippetItem,
+                        p: p
+                    )
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             MD3Divider()
-            bottomStatusBar(p)
+            LauncherBottomStatusBar(
+                viewModel: viewModel,
+                onOpenSettings: onOpenSettings,
+                onFocusSearchField: onFocusSearchField,
+                p: p
+            )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(p.surfaceContainerLowest)
         .overlay {
             if viewModel.mode == .clipboard && viewModel.isClipboardActionMenuOpen {
-                clipboardActionMenuOverlay(p)
-                    .transition(.opacity)
+                LauncherClipboardActionMenuOverlay(
+                    viewModel: viewModel,
+                    onExecuteClipboardAction: onExecuteClipboardAction,
+                    onFocusSearchField: onFocusSearchField,
+                    p: p
+                )
+                .transition(.opacity)
             }
         }
         .overlay {
             if viewModel.mode == .clipboard && viewModel.isPresentingSecretPrompt {
-                clipboardSecretPromptOverlay(p)
-                    .transition(.opacity)
+                LauncherClipboardSecretPromptOverlay(
+                    viewModel: viewModel,
+                    secretPromptFocus: $secretPromptFocus,
+                    onFocusSearchField: onFocusSearchField,
+                    p: p
+                )
+                .transition(.opacity)
             }
         }
         .overlay(alignment: .bottom) {
             if let toast = viewModel.toast {
-                HStack(spacing: 6) {
-                    Image(systemName: toastIconName(for: toast.style))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(toastIconColor(for: toast.style, palette: p))
-                    Text(toast.message)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(p.onSurface)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(p.surfaceContainerHigh, in: Capsule())
-                .overlay(Capsule().strokeBorder(p.outlineVariant, lineWidth: 1))
-                .shadow(color: p.shadowColor, radius: 8, y: 3)
-                .padding(.bottom, 44)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                LauncherToastPill(toast: toast, p: p)
+                    .padding(.bottom, 44)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(.easeOut(duration: 0.14), value: viewModel.toast)
@@ -119,10 +166,16 @@ struct LauncherView: View {
             isSearchFocused = true
         }
     }
+}
 
-    // MARK: - MD3 Pill Search Header
+// MARK: - MD3 Pill Search Header
 
-    private func topSearchBar(_ p: MD3Palette) -> some View {
+private struct LauncherTopSearchBar: View {
+    @ObservedObject var viewModel: LauncherViewModel
+    let isSearchFocused: FocusState<Bool>.Binding
+    let p: MD3Palette
+
+    var body: some View {
         HStack(spacing: 10) {
             HStack(spacing: 10) {
                 if viewModel.mode != .search {
@@ -147,7 +200,7 @@ struct LauncherView: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 15, weight: .regular))
                     .foregroundStyle(p.onSurface)
-                    .focused($isSearchFocused)
+                    .focused(isSearchFocused)
 
                 if !viewModel.query.isEmpty {
                     Button {
@@ -181,17 +234,23 @@ struct LauncherView: View {
         case .search:
             return "搜索应用、常用词、大写、数字或解码…"
         case .clipboard:
-            return "搜索内容、OCR，或使用 app=、type=、pin= 组合筛选…"
+            return "搜索内容，或使用 app=、type=、pin=、time= 组合筛选…"
         case .chineseNumeral:
             return "输入数字或金额（如 10、12345.67）…"
         case .snippets:
             return "搜索常用词标题、快捷词或备忘内容…"
         }
     }
+}
 
-    // MARK: - MD3 Search Results List
+// MARK: - MD3 Search Results List
 
-    private func searchResultsBody(_ p: MD3Palette) -> some View {
+private struct LauncherSearchResultsView: View {
+    @ObservedObject var viewModel: LauncherViewModel
+    let onExecuteSearchItem: (LauncherResultItem, Bool) -> Void
+    let p: MD3Palette
+
+    var body: some View {
         Group {
             if viewModel.searchResults.isEmpty {
                 VStack(spacing: 8) {
@@ -208,7 +267,7 @@ struct LauncherView: View {
                     ScrollView {
                         LazyVStack(spacing: 2) {
                             ForEach(Array(viewModel.searchResults.enumerated()), id: \.element.id) { idx, item in
-                                searchRow(item: item, index: idx, isSelected: idx == viewModel.selectedIndex, p: p)
+                                searchRow(item: item, index: idx, isSelected: idx == viewModel.selectedIndex)
                                     .id(item.id)
                             }
                         }
@@ -229,13 +288,13 @@ struct LauncherView: View {
         }
     }
 
-    private func searchRow(item: LauncherResultItem, index: Int, isSelected: Bool, p: MD3Palette) -> some View {
+    private func searchRow(item: LauncherResultItem, index: Int, isSelected: Bool) -> some View {
         Button {
             viewModel.selectedIndex = index
             onExecuteSearchItem(item, false)
         } label: {
             HStack(spacing: 11) {
-                rowIcon(for: item, isSelected: isSelected, p: p)
+                rowIcon(for: item, isSelected: isSelected)
                     .frame(width: 26, height: 26)
 
                 HStack(spacing: 7) {
@@ -272,7 +331,7 @@ struct LauncherView: View {
     }
 
     @ViewBuilder
-    private func rowIcon(for item: LauncherResultItem, isSelected: Bool, p: MD3Palette) -> some View {
+    private func rowIcon(for item: LauncherResultItem, isSelected: Bool) -> some View {
         let fg = isSelected ? p.primary : p.onSurfaceVariant
         let bg = isSelected ? p.surfaceContainerLowest.opacity(0.75) : p.surfaceContainer
         switch item {
@@ -379,10 +438,16 @@ struct LauncherView: View {
         case .app: return "应用"
         }
     }
+}
 
-    // MARK: - MD3 Split Encrypted Snippets View
+// MARK: - MD3 Split Encrypted Snippets View
 
-    private func snippetsSplitBody(_ p: MD3Palette) -> some View {
+private struct LauncherSnippetsSplitView: View {
+    @ObservedObject var viewModel: LauncherViewModel
+    let onPasteSnippetItem: (SnippetItem, Bool) -> Void
+    let p: MD3Palette
+
+    var body: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
@@ -433,7 +498,7 @@ struct LauncherView: View {
                         ScrollView {
                             LazyVStack(spacing: 2) {
                                 ForEach(Array(viewModel.filteredSnippets.enumerated()), id: \.element.id) { idx, item in
-                                    snippetListRow(item: item, index: idx, isSelected: idx == viewModel.selectedIndex, p: p)
+                                    snippetListRow(item: item, index: idx, isSelected: idx == viewModel.selectedIndex)
                                         .id(item.id)
                                 }
                             }
@@ -456,13 +521,13 @@ struct LauncherView: View {
 
             MD3VerticalDivider()
 
-            snippetDetailPane(p)
+            snippetDetailPane
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(p.surfaceContainerLowest)
         }
     }
 
-    private func snippetListRow(item: SnippetItem, index: Int, isSelected: Bool, p: MD3Palette) -> some View {
+    private func snippetListRow(item: SnippetItem, index: Int, isSelected: Bool) -> some View {
         Button {
             viewModel.isEditingSnippet = false
             viewModel.selectedIndex = index
@@ -522,7 +587,7 @@ struct LauncherView: View {
     }
 
     @ViewBuilder
-    private func snippetDetailPane(_ p: MD3Palette) -> some View {
+    private var snippetDetailPane: some View {
         if viewModel.isEditingSnippet {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -654,7 +719,7 @@ struct LauncherView: View {
                 MD3Divider()
 
                 HStack(spacing: 8) {
-                    Text("已使用 \(item.useCount) 次 · \(formattedDate(item.updatedAt))")
+                    Text("已使用 \(item.useCount) 次 · \(LauncherDateFormatters.formattedDate(item.updatedAt))")
                         .font(.system(size: 10.5))
                         .foregroundStyle(p.onSurfaceMuted)
 
@@ -709,10 +774,16 @@ struct LauncherView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
+}
 
-    // MARK: - MD3 Chinese Numeral Mode
+// MARK: - MD3 Chinese Numeral Mode
 
-    private func chineseNumeralBody(_ p: MD3Palette) -> some View {
+private struct LauncherChineseNumeralView: View {
+    @ObservedObject var viewModel: LauncherViewModel
+    let onExecuteSearchItem: (LauncherResultItem, Bool) -> Void
+    let p: MD3Palette
+
+    var body: some View {
         Group {
             if viewModel.numeralModeItems.isEmpty {
                 VStack(spacing: 12) {
@@ -774,10 +845,16 @@ struct LauncherView: View {
             }
         }
     }
+}
 
-    // MARK: - MD3 Split Clipboard View
+// MARK: - MD3 Split Clipboard View
 
-    private func clipboardFilterBar(_ p: MD3Palette) -> some View {
+private struct LauncherClipboardFilterBar: View {
+    @ObservedObject var viewModel: LauncherViewModel
+    let onFocusSearchFieldEnd: () -> Void
+    let p: MD3Palette
+
+    var body: some View {
         let parsed = viewModel.parsedClipboardQuery
         let suggestions = viewModel.clipboardValueSuggestions()
         let activeIncomplete = parsed.activeIncompleteFilter
@@ -790,12 +867,11 @@ struct LauncherView: View {
             return true
         }
 
-        return HStack(spacing: 8) {
+        HStack(spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    // Active GitLab-style filter chips
                     ForEach(completedFilters) { token in
-                        clipboardActiveFilterChip(token, p: p)
+                        activeFilterChip(token)
                     }
 
                     if showingSuggestions, let incomplete = activeIncomplete {
@@ -876,7 +952,7 @@ struct LauncherView: View {
         .padding(.bottom, 8)
     }
 
-    private func clipboardActiveFilterChip(_ token: ClipboardFilterToken, p: MD3Palette) -> some View {
+    private func activeFilterChip(_ token: ClipboardFilterToken) -> some View {
         let isNegated = token.op == .notEquals
         return HStack(spacing: 0) {
             Text(token.key.rawValue)
@@ -920,8 +996,14 @@ struct LauncherView: View {
                 .strokeBorder(isNegated ? p.error.opacity(0.45) : Color.clear, lineWidth: 0.8)
         )
     }
+}
 
-    private func clipboardSplitBody(_ p: MD3Palette) -> some View {
+private struct LauncherClipboardSplitView: View {
+    @ObservedObject var viewModel: LauncherViewModel
+    let onPasteClipboardItem: (ClipboardItem, Bool) -> Void
+    let p: MD3Palette
+
+    var body: some View {
         Group {
             if viewModel.filteredClipboardItems.isEmpty {
                 VStack(spacing: 8) {
@@ -935,11 +1017,11 @@ struct LauncherView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 HStack(spacing: 0) {
-                    clipboardListPane(p)
+                    clipboardListPane
                         .frame(width: 280)
                         .background(p.surfaceContainerLow)
                     MD3VerticalDivider()
-                    clipboardPreviewPane(p)
+                    LauncherClipboardPreviewPane(viewModel: viewModel, p: p)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(p.surfaceContainerLowest)
                 }
@@ -947,12 +1029,12 @@ struct LauncherView: View {
         }
     }
 
-    private func clipboardListPane(_ p: MD3Palette) -> some View {
+    private var clipboardListPane: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(Array(viewModel.filteredClipboardItems.enumerated()), id: \.element.id) { idx, item in
-                        clipboardRow(item: item, index: idx, isSelected: idx == viewModel.selectedIndex, p: p)
+                        clipboardRow(item: item, index: idx, isSelected: idx == viewModel.selectedIndex)
                             .id(item.id)
                     }
                 }
@@ -970,13 +1052,13 @@ struct LauncherView: View {
         }
     }
 
-    private func clipboardRow(item: ClipboardItem, index: Int, isSelected: Bool, p: MD3Palette) -> some View {
+    private func clipboardRow(item: ClipboardItem, index: Int, isSelected: Bool) -> some View {
         Button {
             viewModel.selectedIndex = index
             onPasteClipboardItem(item, AppSettingsStore.shared.data.clipboardAutoPaste)
         } label: {
             HStack(spacing: 9) {
-                clipboardLeadingVisual(item, isSelected: isSelected, p: p)
+                clipboardLeadingVisual(item, isSelected: isSelected)
 
                 VStack(alignment: .leading, spacing: 1.5) {
                     HStack(spacing: 4) {
@@ -996,7 +1078,7 @@ struct LauncherView: View {
                         if let app = item.sourceAppName, !app.isEmpty {
                             Text(app)
                         }
-                        Text(relativeTimeString(from: item.createdAt))
+                        Text(LauncherDateFormatters.relativeTimeString(from: item.createdAt))
                     }
                     .font(.system(size: 10))
                     .foregroundStyle(isSelected ? p.onSecondaryContainer.opacity(0.72) : p.onSurfaceMuted)
@@ -1026,7 +1108,7 @@ struct LauncherView: View {
     }
 
     @ViewBuilder
-    private func clipboardLeadingVisual(_ item: ClipboardItem, isSelected: Bool, p: MD3Palette) -> some View {
+    private func clipboardLeadingVisual(_ item: ClipboardItem, isSelected: Bool) -> some View {
         let fg = isSelected ? p.primary : p.onSurfaceVariant
         switch item.kind {
         case .text:
@@ -1059,9 +1141,13 @@ struct LauncherView: View {
                 .frame(width: 26, height: 26)
         }
     }
+}
 
-    @ViewBuilder
-    private func clipboardPreviewPane(_ p: MD3Palette) -> some View {
+private struct LauncherClipboardPreviewPane: View {
+    @ObservedObject var viewModel: LauncherViewModel
+    let p: MD3Palette
+
+    var body: some View {
         if let item = viewModel.selectedClipboardItem {
             VStack(alignment: .leading, spacing: 0) {
                 ScrollView {
@@ -1094,11 +1180,11 @@ struct LauncherView: View {
                             }
 
                         case .image:
-                            if let img = ClipboardManager.shared.loadImage(for: item) {
+                            if let img = ClipboardManager.shared.loadPreviewImage(for: item) {
                                 Image(nsImage: img)
                                     .resizable()
                                     .aspectRatio(contentMode: .fit)
-                                    .frame(maxWidth: .infinity, maxHeight: 240)
+                                    .frame(maxWidth: .infinity, maxHeight: 320)
                                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -1109,74 +1195,11 @@ struct LauncherView: View {
                                     .foregroundStyle(p.onSurfaceMuted)
                             }
 
-                            let imgTransState = viewModel.imageTranslationStates[item.id]
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack(spacing: 8) {
-                                    Button {
-                                        viewModel.translateClipboardImage(item)
-                                    } label: {
-                                        HStack(spacing: 5) {
-                                            if case .loading = imgTransState {
-                                                ProgressView().controlSize(.mini)
-                                            } else if case .streaming = imgTransState {
-                                                ProgressView().controlSize(.mini)
-                                            } else {
-                                                Image(systemName: "character.book.closed")
-                                                    .font(.system(size: 11))
-                                            }
-                                            Text(imgTransState == nil ? "Bilibili 翻译图片" : "重新翻译图片")
-                                        }
-                                    }
-                                    .buttonStyle(MD3TonalButtonStyle())
-
-                                    Spacer()
-
-                                    if let copyable = imgTransState?.copyableText, !copyable.isEmpty {
-                                        Button("复制译文") {
-                                            ClipboardManager.shared.copyPlainText(copyable, recordInHistory: true)
-                                            viewModel.showToast("已复制图片译文")
-                                        }
-                                        .buttonStyle(MD3OutlinedButtonStyle())
-                                    }
-                                }
-
-                                if let state = imgTransState {
-                                    switch state {
-                                    case .idle:
-                                        EmptyView()
-                                    case .loading:
-                                        Text("正在调用 Bilibili Index-Translate 识图翻译…")
-                                            .font(.system(size: 11.5))
-                                            .foregroundStyle(p.onSurfaceMuted)
-                                    case .streaming(let partial):
-                                        Text(partial)
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(p.onSurface)
-                                            .textSelection(.enabled)
-                                            .padding(10)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .background(p.surfaceContainerLow, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                    case .success(let output):
-                                        Text(output.translatedText)
-                                            .font(.system(size: 12))
-                                            .foregroundStyle(p.onSurface)
-                                            .textSelection(.enabled)
-                                            .padding(10)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .background(p.surfaceContainerLow, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                    case .failure(let msg):
-                                        Text(msg)
-                                            .font(.system(size: 11.5))
-                                            .foregroundStyle(p.error)
-                                    }
-                                }
-                            }
-
                         case .file:
                             VStack(alignment: .leading, spacing: 8) {
                                 ForEach(item.filePaths ?? [], id: \.self) { path in
                                     HStack(spacing: 8) {
-                                        Image(nsImage: NSWorkspace.shared.icon(forFile: path))
+                                        Image(nsImage: AppSearchService.shared.fileIcon(forPath: path, pointSize: 22))
                                             .resizable()
                                             .frame(width: 22, height: 22)
                                         VStack(alignment: .leading, spacing: 1) {
@@ -1208,7 +1231,7 @@ struct LauncherView: View {
                                 .fontWeight(.medium)
                                 .foregroundStyle(p.onSurfaceVariant)
                         }
-                        Text(formattedDate(item.createdAt))
+                        Text(LauncherDateFormatters.formattedDate(item.createdAt))
                             .foregroundStyle(p.onSurfaceMuted)
                         if item.kind == .text, let text = item.text {
                             Text("· \(text.count) 字")
@@ -1274,12 +1297,19 @@ struct LauncherView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
+}
 
-    // MARK: - Clipboard Cmd+K Action Menu & Secret Naming Card
+// MARK: - Clipboard Cmd+K Action Menu & Secret Naming Card
 
-    private func clipboardActionMenuOverlay(_ p: MD3Palette) -> some View {
+private struct LauncherClipboardActionMenuOverlay: View {
+    @ObservedObject var viewModel: LauncherViewModel
+    let onExecuteClipboardAction: (ClipboardMenuAction) -> Void
+    let onFocusSearchField: () -> Void
+    let p: MD3Palette
+
+    var body: some View {
         let actions = viewModel.clipboardMenuActions
-        return ZStack(alignment: .bottomTrailing) {
+        ZStack(alignment: .bottomTrailing) {
             Color.black.opacity(0.001)
                 .contentShape(Rectangle())
                 .onTapGesture {
@@ -1312,12 +1342,11 @@ struct LauncherView: View {
                                 .padding(.vertical, 4)
                                 .padding(.horizontal, 6)
                         }
-                        clipboardActionMenuRow(
+                        actionMenuRow(
                             action: action,
                             index: idx,
                             isSelected: idx == viewModel.clipboardActionSelectedIndex,
-                            isArmed: viewModel.armedDestructiveAction == action.kind,
-                            p: p
+                            isArmed: viewModel.armedDestructiveAction == action.kind
                         )
                     }
                 }
@@ -1337,12 +1366,11 @@ struct LauncherView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func clipboardActionMenuRow(
+    private func actionMenuRow(
         action: ClipboardMenuAction,
         index: Int,
         isSelected: Bool,
-        isArmed: Bool,
-        p: MD3Palette
+        isArmed: Bool
     ) -> some View {
         let titleText = isArmed ? (action.confirmationTitle ?? action.title) : action.title
         let iconName = isArmed ? "exclamationmark.triangle.fill" : action.icon
@@ -1415,8 +1443,15 @@ struct LauncherView: View {
             }
         }
     }
+}
 
-    private func clipboardSecretPromptOverlay(_ p: MD3Palette) -> some View {
+private struct LauncherClipboardSecretPromptOverlay: View {
+    @ObservedObject var viewModel: LauncherViewModel
+    let secretPromptFocus: FocusState<SecretPromptField?>.Binding
+    let onFocusSearchField: () -> Void
+    let p: MD3Palette
+
+    var body: some View {
         ZStack {
             Color.black.opacity(p.isDark ? 0.44 : 0.22)
                 .contentShape(Rectangle())
@@ -1493,15 +1528,15 @@ struct LauncherView: View {
                         .textFieldStyle(.plain)
                         .font(.system(size: 12.5))
                         .foregroundStyle(p.onSurface)
-                        .focused($secretPromptFocus, equals: .title)
+                        .focused(secretPromptFocus, equals: .title)
                         .padding(.horizontal, 11)
                         .frame(height: 34)
                         .background(p.surfaceContainer, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .strokeBorder(
-                                    secretPromptFocus == .title ? p.primary : p.outlineVariant,
-                                    lineWidth: secretPromptFocus == .title ? 1.4 : 0.8
+                                    secretPromptFocus.wrappedValue == .title ? p.primary : p.outlineVariant,
+                                    lineWidth: secretPromptFocus.wrappedValue == .title ? 1.4 : 0.8
                                 )
                         )
 
@@ -1509,15 +1544,15 @@ struct LauncherView: View {
                         .textFieldStyle(.plain)
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundStyle(p.onSurface)
-                        .focused($secretPromptFocus, equals: .keyword)
+                        .focused(secretPromptFocus, equals: .keyword)
                         .padding(.horizontal, 11)
                         .frame(height: 32)
                         .background(p.surfaceContainer, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .strokeBorder(
-                                    secretPromptFocus == .keyword ? p.primary : p.outlineVariant,
-                                    lineWidth: secretPromptFocus == .keyword ? 1.4 : 0.8
+                                    secretPromptFocus.wrappedValue == .keyword ? p.primary : p.outlineVariant,
+                                    lineWidth: secretPromptFocus.wrappedValue == .keyword ? 1.4 : 0.8
                                 )
                         )
                 }
@@ -1556,10 +1591,17 @@ struct LauncherView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+}
 
-    // MARK: - MD3 Bottom Bar
+// MARK: - MD3 Bottom Bar & Toast
 
-    private func bottomStatusBar(_ p: MD3Palette) -> some View {
+private struct LauncherBottomStatusBar: View {
+    @ObservedObject var viewModel: LauncherViewModel
+    let onOpenSettings: () -> Void
+    let onFocusSearchField: () -> Void
+    let p: MD3Palette
+
+    var body: some View {
         HStack(spacing: 14) {
             switch viewModel.mode {
             case .search:
@@ -1626,34 +1668,41 @@ struct LauncherView: View {
         .frame(height: 34)
         .background(p.surfaceContainerLow)
     }
+}
 
-    private func toastIconName(for style: LauncherToastStyle) -> String {
-        switch style {
+private struct LauncherToastPill: View {
+    let toast: LauncherToast
+    let p: MD3Palette
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: iconName)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(iconColor)
+            Text(toast.message)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(p.onSurface)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(p.surfaceContainerHigh, in: Capsule())
+        .overlay(Capsule().strokeBorder(p.outlineVariant, lineWidth: 1))
+        .shadow(color: p.shadowColor, radius: 8, y: 3)
+    }
+
+    private var iconName: String {
+        switch toast.style {
         case .success: return "checkmark.circle.fill"
         case .info: return "info.circle.fill"
         case .warning: return "exclamationmark.circle.fill"
         }
     }
 
-    private func toastIconColor(for style: LauncherToastStyle, palette p: MD3Palette) -> Color {
-        switch style {
+    private var iconColor: Color {
+        switch toast.style {
         case .success: return p.success
         case .info: return p.primary
         case .warning: return p.warning
         }
-    }
-
-    private func relativeTimeString(from date: Date) -> String {
-        let diff = Int(Date().timeIntervalSince(date))
-        if diff < 60 { return "刚刚" }
-        if diff < 3600 { return "\(diff / 60)m" }
-        if diff < 86400 { return "\(diff / 3600)h" }
-        return "\(diff / 86400)d"
-    }
-
-    private func formattedDate(_ date: Date) -> String {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "MM-dd HH:mm"
-        return fmt.string(from: date)
     }
 }

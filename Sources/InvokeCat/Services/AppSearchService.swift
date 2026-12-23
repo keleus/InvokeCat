@@ -22,20 +22,78 @@ final class AppSearchService: ObservableObject {
     static let shared = AppSearchService()
 
     @Published private(set) var apps: [AppEntry] = []
-    private var iconCache: [String: NSImage] = [:]
+    private let iconCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 80
+        cache.totalCostLimit = 4 * 1024 * 1024
+        return cache
+    }()
     private let queue = DispatchQueue(label: "com.invokecat.appsearch", qos: .userInitiated)
+    private var lastScanDate: Date?
+    private var needsRefresh = true
+    private var isScanning = false
+    private var directoryWatchers: [DispatchSourceFileSystemObject] = []
 
     private init() {
+        setupDirectoryWatchers()
         refresh()
     }
 
     func refresh() {
         queue.async { [weak self] in
-            guard let self else { return }
-            let discovered = self.scanApplications()
-            DispatchQueue.main.async {
-                self.apps = discovered
+            self?.performScanLocked(force: true, maxAge: 0)
+        }
+    }
+
+    /// Scans installed applications only if an application directory changed, no apps are loaded yet,
+    /// or the previous scan is older than `maxAge` seconds.
+    func refreshIfNeeded(maxAge: TimeInterval = 300) {
+        queue.async { [weak self] in
+            self?.performScanLocked(force: false, maxAge: maxAge)
+        }
+    }
+
+    private func performScanLocked(force: Bool, maxAge: TimeInterval) {
+        guard !isScanning else { return }
+        if !force && !needsRefresh, let last = lastScanDate, Date().timeIntervalSince(last) < maxAge {
+            return
+        }
+        isScanning = true
+        needsRefresh = false
+        let discovered = scanApplications()
+        lastScanDate = Date()
+        isScanning = false
+        DispatchQueue.main.async { [weak self] in
+            self?.apps = discovered
+        }
+    }
+
+    private func setupDirectoryWatchers() {
+        let fm = FileManager.default
+        let homeApps = fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path
+        let watchedRoots = [
+            "/Applications",
+            "/System/Applications",
+            "/System/Applications/Utilities",
+            homeApps
+        ]
+
+        for path in watchedRoots {
+            let fd = open(path, O_EVTONLY)
+            guard fd >= 0 else { continue }
+            let source = DispatchSource.makeFileSystemObjectSource(
+                fileDescriptor: fd,
+                eventMask: [.write, .rename, .delete],
+                queue: queue
+            )
+            source.setEventHandler { [weak self] in
+                self?.needsRefresh = true
             }
+            source.setCancelHandler {
+                close(fd)
+            }
+            source.resume()
+            directoryWatchers.append(source)
         }
     }
 
@@ -125,13 +183,52 @@ final class AppSearchService: ObservableObject {
     }
 
     func icon(for app: AppEntry) -> NSImage {
-        if let cached = iconCache[app.path] {
+        fileIcon(forPath: app.path, pointSize: 32)
+    }
+
+    /// Returns a compact, downsampled RGBA bitmap icon (e.g. 64×64px = 16 KB) so AppKit / IconServices
+    /// never retains full 1024×1024 multi-representation icon buffers in memory.
+    func fileIcon(forPath path: String, pointSize: CGFloat = 32) -> NSImage {
+        let cacheKey = "\(path)#\(Int(pointSize))" as NSString
+        if let cached = iconCache.object(forKey: cacheKey) {
             return cached
         }
-        let img = NSWorkspace.shared.icon(forFile: app.path)
-        img.size = NSSize(width: 32, height: 32)
-        iconCache[app.path] = img
-        return img
+
+        let source = NSWorkspace.shared.icon(forFile: path)
+        let pixelSize = max(16, Int((pointSize * 2).rounded()))
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+
+        if let ctx = CGContext(
+            data: nil,
+            width: pixelSize,
+            height: pixelSize,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) {
+            ctx.interpolationQuality = .high
+            let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = nsCtx
+            source.draw(
+                in: NSRect(x: 0, y: 0, width: pixelSize, height: pixelSize),
+                from: .zero,
+                operation: .copy,
+                fraction: 1.0
+            )
+            NSGraphicsContext.restoreGraphicsState()
+
+            if let cgImg = ctx.makeImage() {
+                let compact = NSImage(cgImage: cgImg, size: NSSize(width: pointSize, height: pointSize))
+                let byteCost = pixelSize * pixelSize * 4
+                iconCache.setObject(compact, forKey: cacheKey, cost: byteCost)
+                return compact
+            }
+        }
+
+        source.size = NSSize(width: pointSize, height: pointSize)
+        return source
     }
 
     func launch(_ app: AppEntry) {

@@ -233,7 +233,8 @@ public struct AppSettingsData: Codable, Equatable, Sendable {
     public var selectionHotKey: HotKeyCombo? = .defaultSelection
     public var selectionHoverToTrigger: Bool? = true
     public var selectionUseCmdCFallback: Bool = true
-    public var showBubbleForSameLanguage: Bool = true
+    public var showBubbleForSameLanguage: Bool = false
+    public var selectionAllowSameLanguage: Bool? = nil
     public var excludedBundleIDs: [String] = [
         "com.1password.1password",
         "com.apple.keychainaccess"
@@ -296,6 +297,10 @@ public struct AppSettingsData: Codable, Equatable, Sendable {
 
     public var resolvedSelectionHotKey: HotKeyCombo {
         selectionHotKey ?? .defaultSelection
+    }
+
+    public var resolvedSelectionAllowSameLanguage: Bool {
+        selectionAllowSameLanguage ?? false
     }
 
     public var resolvedBilibiliEnabled: Bool {

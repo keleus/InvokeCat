@@ -236,20 +236,16 @@ final class InvokeCatCoreTests: XCTestCase {
         XCTAssertEqual(settings.activeLLMChannels.first?.name, "Ollama")
     }
 
-    func testClipboardImageOCRSearchable() {
+    func testClipboardImagePreviewTitleAndSearchableText() {
         let item = ClipboardItem(
             kind: .image,
             imageFilename: "test.png",
             imageWidth: 800,
             imageHeight: 600,
-            ocrText: "发票金额 壹拾元整",
             sourceAppName: "WeChat",
             contentHash: "abc"
         )
-        XCTAssertTrue(item.searchableText.contains("发票金额"))
-        XCTAssertFalse(item.searchableText.contains("WeChat"))
-        XCTAssertFalse(item.searchableText.contains("image"))
-        // OCR content is hidden from previewTitle and used for search only
+        XCTAssertTrue(item.searchableText.isEmpty)
         XCTAssertEqual(item.previewTitle, "图片 (800 × 600)")
     }
 
@@ -274,7 +270,6 @@ final class InvokeCatCoreTests: XCTestCase {
             imageFilename: "receipt.png",
             imageWidth: 1200,
             imageHeight: 800,
-            ocrText: "增值税电子发票 金额 壹拾元整",
             sourceAppName: "微信",
             sourceAppBundleID: "com.tencent.xinWeChat",
             createdAt: now,
@@ -302,15 +297,15 @@ final class InvokeCatCoreTests: XCTestCase {
 
         let all = [chromeText, wechatImage, vscodeText, finderFile]
 
-        // 1. Default search ONLY matches content & OCR, NOT sourceAppName
+        // 1. Default search ONLY matches content, NOT sourceAppName
         XCTAssertEqual(ClipboardSearchQuery.parse("Chrome").filter(all, now: now, calendar: calendar), [vscodeText])
         XCTAssertTrue(ClipboardSearchQuery.parse("Finder").filter(all, now: now, calendar: calendar).isEmpty)
         XCTAssertTrue(ClipboardSearchQuery.parse("微信").filter(all, now: now, calendar: calendar).isEmpty)
 
-        // 2. Default search matches content + OCR with space-separated AND conditions
+        // 2. Default search matches content with space-separated AND conditions
         XCTAssertEqual(ClipboardSearchQuery.parse("swift async").filter(all, now: now, calendar: calendar), [chromeText])
-        XCTAssertEqual(ClipboardSearchQuery.parse("发票 壹拾").filter(all, now: now, calendar: calendar), [wechatImage])
-        XCTAssertEqual(ClipboardSearchQuery.parse("发票").filter(all, now: now, calendar: calendar), [wechatImage, vscodeText])
+        XCTAssertEqual(ClipboardSearchQuery.parse("发票 导出").filter(all, now: now, calendar: calendar), [vscodeText])
+        XCTAssertEqual(ClipboardSearchQuery.parse("发票").filter(all, now: now, calendar: calendar), [vscodeText])
         XCTAssertEqual(ClipboardSearchQuery.parse("report-2026").filter(all, now: now, calendar: calendar), [finderFile])
 
         // 3. Unknown key=value stays a literal content keyword; quoted filter stays literal
@@ -329,12 +324,11 @@ final class InvokeCatCoreTests: XCTestCase {
             [wechatImage, vscodeText, finderFile]
         )
 
-        // 5. type=, pin=, ocr=, time= filters
+        // 5. type=, pin=, time= filters
         XCTAssertEqual(ClipboardSearchQuery.parse("type=image").filter(all, now: now, calendar: calendar), [wechatImage])
         XCTAssertEqual(ClipboardSearchQuery.parse("type=图片").filter(all, now: now, calendar: calendar), [wechatImage])
         XCTAssertEqual(ClipboardSearchQuery.parse("type=file").filter(all, now: now, calendar: calendar), [finderFile])
         XCTAssertEqual(ClipboardSearchQuery.parse("pin=true").filter(all, now: now, calendar: calendar), [wechatImage, finderFile])
-        XCTAssertEqual(ClipboardSearchQuery.parse("ocr=发票").filter(all, now: now, calendar: calendar), [wechatImage])
         XCTAssertEqual(ClipboardSearchQuery.parse("time=today").filter(all, now: now, calendar: calendar), [chromeText, wechatImage])
         XCTAssertEqual(ClipboardSearchQuery.parse("time=yesterday").filter(all, now: now, calendar: calendar), [vscodeText])
         XCTAssertEqual(ClipboardSearchQuery.parse("time=7d").filter(all, now: now, calendar: calendar), [chromeText, wechatImage, vscodeText])
@@ -342,7 +336,7 @@ final class InvokeCatCoreTests: XCTestCase {
 
         // 6. Combined multi-condition search
         XCTAssertEqual(
-            ClipboardSearchQuery.parse("app=微信 type=image pin=true 发票 壹拾").filter(all, now: now, calendar: calendar),
+            ClipboardSearchQuery.parse("app=微信 type=image pin=true").filter(all, now: now, calendar: calendar),
             [wechatImage]
         )
         XCTAssertTrue(
@@ -372,15 +366,12 @@ final class InvokeCatCoreTests: XCTestCase {
             "请将以下文本翻译为中文，直接输出翻译结果，不要进行任何解释。\n\nHello"
         )
         XCTAssertEqual(
-            BilibiliTranslateService.buildImagePrompt(targetLanguage: "zh-Hans"),
-            "请将图片中的文本翻译为中文，直接输出翻译结果，不要进行任何解释。"
-        )
-        XCTAssertEqual(
             BilibiliTranslateService.stripThinkTags("<think>internal reasoning</think>\n你好世界"),
             "你好世界"
         )
         XCTAssertEqual(AppSettingsData().resolvedBilibiliEnabled, true)
         XCTAssertEqual(AppSettingsData().resolvedBilibiliModel, .flagship35B)
+        XCTAssertEqual(AppSettingsData().resolvedSelectionAllowSameLanguage, false)
     }
 
     func testEncryptedSnippetVaultRoundTripAndZeroPlaintextOnDisk() throws {
@@ -1241,12 +1232,9 @@ final class InvokeCatCoreTests: XCTestCase {
             createdAt: now,
             contentHash: "c1"
         )
-        let receiptImage = ClipboardItem(
-            kind: .image,
-            imageFilename: "invoice.png",
-            imageWidth: 1000,
-            imageHeight: 600,
-            ocrText: "增值税电子发票 金额 壹拾元整",
+        let receiptText = ClipboardItem(
+            kind: .text,
+            text: "增值税电子发票 金额 壹拾元整",
             sourceAppName: "网易云音乐",
             sourceAppBundleID: "com.netease.163music",
             createdAt: now,
@@ -1260,20 +1248,18 @@ final class InvokeCatCoreTests: XCTestCase {
             createdAt: now,
             contentHash: "c3"
         )
-        let all = [emailItem, receiptImage, bankNote]
+        let all = [emailItem, receiptText, bankNote]
 
-        // 1. Plain Chinese content & OCR support full pinyin and initials
-        XCTAssertEqual(ClipboardSearchQuery.parse("fapiao").filter(all, now: now), [receiptImage])
-        XCTAssertEqual(ClipboardSearchQuery.parse("fp ysyz").filter(all, now: now), [receiptImage])
-        XCTAssertEqual(ClipboardSearchQuery.parse("zzsdzfp").filter(all, now: now), [receiptImage])
+        // 1. Plain Chinese content supports full pinyin and initials
+        XCTAssertEqual(ClipboardSearchQuery.parse("fapiao").filter(all, now: now), [receiptText])
+        XCTAssertEqual(ClipboardSearchQuery.parse("fp ysyz").filter(all, now: now), [receiptText])
+        XCTAssertEqual(ClipboardSearchQuery.parse("zzsdzfp").filter(all, now: now), [receiptText])
         XCTAssertEqual(ClipboardSearchQuery.parse("zsyh").filter(all, now: now), [bankNote])
         XCTAssertEqual(ClipboardSearchQuery.parse("lvse huankuan").filter(all, now: now), [bankNote])
 
-        // 2. ocr= and app= filters support Pinyin & polyphones
-        XCTAssertEqual(ClipboardSearchQuery.parse("ocr=fp").filter(all, now: now), [receiptImage])
-        XCTAssertEqual(ClipboardSearchQuery.parse("ocr=yishi").filter(all, now: now), [receiptImage])
-        XCTAssertEqual(ClipboardSearchQuery.parse("app=wyyyy").filter(all, now: now), [receiptImage])
-        XCTAssertEqual(ClipboardSearchQuery.parse("app=yinyue").filter(all, now: now), [receiptImage])
+        // 2. app= filter supports Pinyin & polyphones
+        XCTAssertEqual(ClipboardSearchQuery.parse("app=wyyyy").filter(all, now: now), [receiptText])
+        XCTAssertEqual(ClipboardSearchQuery.parse("app=yinyue").filter(all, now: now), [receiptText])
         XCTAssertEqual(ClipboardSearchQuery.parse("app=bwl").filter(all, now: now), [bankNote])
 
         // 3. No gap false positives
@@ -1364,7 +1350,6 @@ final class InvokeCatCoreTests: XCTestCase {
             imageFilename: "shot.png",
             imageWidth: 800,
             imageHeight: 600,
-            ocrText: "OCR 文本",
             contentHash: "i1"
         )
         XCTAssertEqual(store.addFromClipboard(imageItem), .unsupportedKind(.image))

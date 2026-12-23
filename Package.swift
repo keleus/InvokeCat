@@ -35,8 +35,7 @@ let package = Package(
                 .linkedFramework("CoreServices"),
                 .linkedFramework("NaturalLanguage"),
                 .linkedFramework("Security"),
-                .linkedFramework("ServiceManagement"),
-                .linkedFramework("Vision")
+                .linkedFramework("ServiceManagement")
             ]
         ),
         .testTarget(

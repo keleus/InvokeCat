@@ -73,12 +73,17 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
         }
         self.window = nil
         window.delegate = nil
+        window.contentView = nil
         window.orderOut(nil)
         window.close()
         restoreActivationPolicyIfNeeded()
     }
 
     func windowWillClose(_ notification: Notification) {
+        if let closedWindow = window {
+            closedWindow.delegate = nil
+            closedWindow.contentView = nil
+        }
         window = nil
         if AccessibilityHelper.isTrusted {
             AppSettingsStore.shared.data.hasCompletedOnboarding = true
