@@ -143,14 +143,15 @@ public enum TextTransformCodec {
             ))
         }
 
-        // 7. Unix Timestamp (10 or 13 digits)
-        if let dateStr = detectAndConvertTimestamp(trimmed) {
+        // 7. Unix Timestamp (10 / 13 / 16 / 19 digits or decimal seconds)
+        if let ts = TimeConverter.parseTimestamp(trimmed) {
+            let formatted = TimeConverter.formatNormalDateTime(ts.date, includeMilliseconds: ts.hasMilliseconds)
             results.append(TextTransformCandidate(
                 kind: .timestampToDate,
                 category: .detected,
                 badge: "时间戳",
-                title: "本地时间转换",
-                output: dateStr,
+                title: "\(ts.unitLabel) → 本地时间",
+                output: formatted,
                 isAutoDetectedDecode: true
             ))
         }
@@ -606,57 +607,19 @@ public enum TextTransformCodec {
     // MARK: - Unix Timestamp <-> Date
 
     public static func detectAndConvertTimestamp(_ text: String) -> String? {
-        guard text.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
-        let seconds: TimeInterval
-        let unitLabel: String
-
-        if text.count == 10, let val = Double(text), val >= 946684800, val <= 4102444800 {
-            // 2000-01-01 to 2100-01-01 in seconds
-            seconds = val
-            unitLabel = "秒级"
-        } else if text.count == 13, let val = Double(text), val >= 946684800000, val <= 4102444800000 {
-            seconds = val / 1000.0
-            unitLabel = "毫秒级"
-        } else {
-            return nil
-        }
-
-        let date = Date(timeIntervalSince1970: seconds)
-        return "\(formatDate(date)) (\(unitLabel))"
+        guard let ts = TimeConverter.parseTimestamp(text) else { return nil }
+        return TimeConverter.formatNormalDateTime(ts.date, includeMilliseconds: ts.hasMilliseconds)
     }
 
     public static func convertDateStringToTimestamp(_ text: String) -> String? {
-        let formats = [
-            "yyyy-MM-dd HH:mm:ss",
-            "yyyy-MM-dd HH:mm",
-            "yyyy-MM-dd",
-            "yyyy/MM/dd HH:mm:ss",
-            "yyyy/MM/dd"
-        ]
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = .current
-
-        for fmt in formats {
-            formatter.dateFormat = fmt
-            if let date = formatter.date(from: text) {
-                return "\(Int(date.timeIntervalSince1970))"
-            }
-        }
-
-        let iso = ISO8601DateFormatter()
-        if let date = iso.date(from: text) {
-            return "\(Int(date.timeIntervalSince1970))"
-        }
-        return nil
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, TimeConverter.parseTimestamp(trimmed) == nil else { return nil }
+        guard let parsed = TimeConverter.parse(trimmed) else { return nil }
+        return "\(Int64(parsed.date.timeIntervalSince1970.rounded(.towardZero)))"
     }
 
     private static func formatDate(_ date: Date) -> String {
-        let fmt = DateFormatter()
-        fmt.locale = Locale(identifier: "en_US_POSIX")
-        fmt.timeZone = .current
-        fmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return fmt.string(from: date)
+        TimeConverter.formatNormalDateTime(date)
     }
 
     // MARK: - Hashes

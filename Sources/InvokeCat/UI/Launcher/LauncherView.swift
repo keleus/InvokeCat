@@ -79,6 +79,12 @@ struct LauncherView: View {
                         onExecuteSearchItem: onExecuteSearchItem,
                         p: p
                     )
+                case .timeConverter:
+                    LauncherTimeConverterView(
+                        viewModel: viewModel,
+                        onExecuteSearchItem: onExecuteSearchItem,
+                        p: p
+                    )
                 case .snippets:
                     LauncherSnippetsSplitView(
                         viewModel: viewModel,
@@ -219,6 +225,8 @@ private struct LauncherTopSearchBar: View {
 
             if viewModel.mode == .chineseNumeral {
                 MD3ChipBadge(text: "大写数字", highlighted: true)
+            } else if viewModel.mode == .timeConverter {
+                MD3ChipBadge(text: "时间转换", highlighted: true)
             } else if viewModel.mode == .clipboard {
                 MD3ChipBadge(text: "剪切板", highlighted: true)
             } else if viewModel.mode == .snippets {
@@ -237,6 +245,8 @@ private struct LauncherTopSearchBar: View {
             return "搜索内容，或使用 app=、type=、pin=、time= 组合筛选…"
         case .chineseNumeral:
             return "输入数字或金额（如 10、12345.67）…"
+        case .timeConverter:
+            return "输入任意格式时间、时间戳或 now+1d（留空显示当前时间）…"
         case .snippets:
             return "搜索常用词标题、快捷词或备忘内容…"
         }
@@ -342,6 +352,13 @@ private struct LauncherSearchResultsView: View {
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(fg)
             }
+        case .timeConversion, .openTimeConverter:
+            ZStack {
+                Circle().fill(bg)
+                Image(systemName: "clock")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(fg)
+            }
         case .textTransform(let candidate, _):
             ZStack {
                 Circle().fill(bg)
@@ -388,11 +405,13 @@ private struct LauncherSearchResultsView: View {
     private func rowTitle(for item: LauncherResultItem) -> String {
         switch item {
         case .chineseNumeral(_, let value, _): return value
+        case .timeConversion(_, let value, _): return value
         case .textTransform(let candidate, _): return candidate.output.replacingOccurrences(of: "\n", with: " ")
         case .snippet(let snippet): return snippet.displayTitle
         case .openClipboard: return "剪切板历史"
         case .openSnippets: return "常用词与备忘"
         case .openChineseNumeral: return "大写数字"
+        case .openTimeConverter: return "时间转换"
         case .enterCleanMode: return "清洁模式"
         case .openSettings(_, let title, _): return title
         case .app(let entry): return entry.displayName
@@ -401,7 +420,7 @@ private struct LauncherSearchResultsView: View {
 
     private func rowTitleFont(for item: LauncherResultItem) -> Font {
         switch item {
-        case .textTransform:
+        case .textTransform, .timeConversion:
             return .system(size: 12.5, weight: .medium, design: .monospaced)
         default:
             return .system(size: 13, weight: .medium)
@@ -411,6 +430,7 @@ private struct LauncherSearchResultsView: View {
     private func rowInlineSubtitle(for item: LauncherResultItem) -> String? {
         switch item {
         case .chineseNumeral(let kind, _, _): return kind
+        case .timeConversion(let label, _, _): return label
         case .textTransform(let candidate, _): return candidate.title
         case .snippet(let snippet):
             let kw = snippet.keyword.isEmpty ? "" : "[\(snippet.keyword)] "
@@ -418,6 +438,7 @@ private struct LauncherSearchResultsView: View {
         case .openClipboard: return "\(ClipboardManager.shared.items.count) 条 · \(AppSettingsStore.shared.data.clipboardHotKey.displayString)"
         case .openSnippets: return "本地加密存储 · 银行卡 / API Key / 备忘"
         case .openChineseNumeral: return "壹拾元整 · 金融大写转换"
+        case .openTimeConverter: return "任意格式时间 ⇄ 秒/毫秒时间戳 · ISO 8601 · UTC"
         case .enterCleanMode: return "锁定键盘并全屏黑屏 · 移动鼠标退出"
         case .openSettings(_, _, let subtitle): return subtitle
         case .app(let entry):
@@ -428,11 +449,13 @@ private struct LauncherSearchResultsView: View {
     private func rowKindLabel(for item: LauncherResultItem) -> String {
         switch item {
         case .chineseNumeral: return "大写数字"
+        case .timeConversion: return "时间"
         case .textTransform(let candidate, _): return candidate.badge
         case .snippet: return "常用词"
         case .openClipboard: return "剪切板"
         case .openSnippets: return "备忘"
         case .openChineseNumeral: return "工具"
+        case .openTimeConverter: return "工具"
         case .enterCleanMode: return "工具"
         case .openSettings: return "设置"
         case .app: return "应用"
@@ -842,6 +865,131 @@ private struct LauncherChineseNumeralView: View {
                     Spacer()
                 }
                 .padding(14)
+            }
+        }
+    }
+}
+
+// MARK: - MD3 Time Converter Mode
+
+private struct LauncherTimeConverterView: View {
+    @ObservedObject var viewModel: LauncherViewModel
+    let onExecuteSearchItem: (LauncherResultItem, Bool) -> Void
+    let p: MD3Palette
+
+    var body: some View {
+        Group {
+            if viewModel.timeConverterItems.isEmpty {
+                VStack(spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(p.primaryContainer)
+                            .frame(width: 48, height: 48)
+                        Image(systemName: "clock")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(p.onPrimaryContainer)
+                    }
+                    Text("无法识别的时间格式，请尝试以下任意写法")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(p.onSurface)
+                    VStack(spacing: 4) {
+                        Text("1766470930456  /  1766470930  （毫秒 / 秒级时间戳）")
+                        Text("2026-12-23 14:22:10  /  2026/12/23  /  20261223")
+                        Text("2026-12-23T06:22:10Z  /  2026年12月23日 14点22分")
+                        Text("now  /  昨天  /  明天  /  now + 2h  /  -7d")
+                    }
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(p.onSurfaceMuted)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(spacing: 0) {
+                    if let result = viewModel.timeConverterResult {
+                        HStack(spacing: 8) {
+                            MD3ChipBadge(text: result.sourceDescription, highlighted: true)
+                            Text(result.relativeDescription)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(p.onSurfaceVariant)
+                            Spacer()
+                            Button {
+                                viewModel.refreshTimeConverterNow()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.system(size: 10, weight: .semibold))
+                                    Text("刷新")
+                                        .font(.system(size: 11, weight: .medium))
+                                }
+                                .foregroundStyle(p.onSurfaceVariant)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3.5)
+                                .background(p.surfaceContainer, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .help("刷新当前时间 (⌘R)")
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(p.surfaceContainerLow)
+
+                        MD3Divider()
+                    }
+
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(spacing: 5) {
+                                ForEach(Array(viewModel.timeConverterItems.enumerated()), id: \.element.id) { idx, item in
+                                    if case .timeConversion(let label, let value, let detail) = item {
+                                        let isSelected = idx == viewModel.selectedIndex
+                                        Button {
+                                            viewModel.selectedIndex = idx
+                                            onExecuteSearchItem(item, false)
+                                        } label: {
+                                            HStack(spacing: 12) {
+                                                VStack(alignment: .leading, spacing: 2.5) {
+                                                    Text(label)
+                                                        .font(.system(size: 11, weight: .semibold))
+                                                        .foregroundStyle(isSelected ? p.primary : p.onSurfaceMuted)
+                                                    Text(value)
+                                                        .font(.system(size: 14, weight: .medium, design: .monospaced))
+                                                        .foregroundStyle(isSelected ? p.onSecondaryContainer : p.onSurface)
+                                                        .lineLimit(1)
+                                                        .truncationMode(.tail)
+                                                }
+
+                                                Spacer(minLength: 8)
+
+                                                Text(detail)
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(isSelected ? p.onSecondaryContainer.opacity(0.75) : p.onSurfaceMuted)
+                                                    .lineLimit(1)
+                                            }
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 9)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                                    .fill(isSelected ? p.secondaryContainer : p.surfaceContainerLow)
+                                            )
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .id(item.id)
+                                    }
+                                }
+                            }
+                            .padding(12)
+                        }
+                        .scrollIndicators(.hidden)
+                        .scrollContentBackground(.hidden)
+                        .onChange(of: viewModel.selectedIndex) { _, newIdx in
+                            if viewModel.timeConverterItems.indices.contains(newIdx) {
+                                withAnimation(.easeOut(duration: 0.08)) {
+                                    proxy.scrollTo(viewModel.timeConverterItems[newIdx].id, anchor: .center)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1626,6 +1774,11 @@ private struct LauncherBottomStatusBar: View {
             case .chineseNumeral:
                 MD3KeyHint("↑↓", "切换格式")
                 MD3KeyHint("↩", "复制")
+                MD3KeyHint("Esc", "返回")
+            case .timeConverter:
+                MD3KeyHint("↑↓", "切换格式")
+                MD3KeyHint("↩", "复制")
+                MD3KeyHint("⌘R", "刷新")
                 MD3KeyHint("Esc", "返回")
             case .snippets:
                 if viewModel.isEditingSnippet {

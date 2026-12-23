@@ -288,6 +288,13 @@ final class LauncherWindowController: NSObject, NSWindowDelegate {
                 self?.hide()
             }
 
+        case .timeConversion(_, let value, _):
+            ClipboardManager.shared.copyPlainText(value, recordInHistory: true)
+            viewModel.showToast("已复制：\(value)")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                self?.hide()
+            }
+
         case .textTransform(let candidate, _):
             ClipboardManager.shared.copyPlainText(candidate.output, recordInHistory: true)
             viewModel.showToast("已复制：\(candidate.badge)")
@@ -311,6 +318,11 @@ final class LauncherWindowController: NSObject, NSWindowDelegate {
         case .openChineseNumeral:
             LauncherUsageStore.shared.recordUsage(for: item.id)
             viewModel.switchMode(.chineseNumeral)
+            focusSearchField()
+
+        case .openTimeConverter:
+            LauncherUsageStore.shared.recordUsage(for: item.id)
+            viewModel.switchMode(.timeConverter)
             focusSearchField()
 
         case .enterCleanMode:
@@ -518,7 +530,14 @@ final class LauncherWindowController: NSObject, NSWindowDelegate {
                     }
                     self.focusSearchField()
                     return nil
-                case 43 where flags.contains(.command): // Cmd+, -> open Settings
+                case 15 where flags.contains(.command): // Cmd+R -> refresh current time in Time Converter mode
+                if self.viewModel.mode == .timeConverter {
+                    self.viewModel.refreshTimeConverterNow()
+                    return nil
+                }
+                return event
+
+            case 43 where flags.contains(.command): // Cmd+, -> open Settings
                     self.viewModel.closeClipboardActionMenu()
                     self.hide(restoreFocus: false)
                     self.onOpenSettings?(.general)
@@ -565,6 +584,11 @@ final class LauncherWindowController: NSObject, NSWindowDelegate {
                     }
                 case .chineseNumeral:
                     let items = self.viewModel.numeralModeItems
+                    if items.indices.contains(self.viewModel.selectedIndex) {
+                        self.executeSearchItem(items[self.viewModel.selectedIndex], commandPressed: false)
+                    }
+                case .timeConverter:
+                    let items = self.viewModel.timeConverterItems
                     if items.indices.contains(self.viewModel.selectedIndex) {
                         self.executeSearchItem(items[self.viewModel.selectedIndex], commandPressed: false)
                     }
@@ -659,6 +683,13 @@ final class LauncherWindowController: NSObject, NSWindowDelegate {
                     if !event.isARepeat {
                         self.viewModel.toggleClipboardActionMenu()
                     }
+                    return nil
+                }
+                return event
+
+            case 15 where flags.contains(.command): // Cmd+R -> refresh current time in Time Converter mode
+                if self.viewModel.mode == .timeConverter {
+                    self.viewModel.refreshTimeConverterNow()
                     return nil
                 }
                 return event

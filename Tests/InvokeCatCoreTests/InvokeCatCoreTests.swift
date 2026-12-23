@@ -1479,4 +1479,60 @@ final class InvokeCatCoreTests: XCTestCase {
         XCTAssertTrue(loadedUpgraded.isSensitive)
         XCTAssertEqual(loadedUpgraded.title, "农行储蓄卡")
     }
+
+    func testTimeConverterTimestampsArbitraryDatesAndAutoDetect() throws {
+        let tz = try XCTUnwrap(TimeZone(secondsFromGMT: 8 * 3600))
+        let now = Date(timeIntervalSince1970: 1_798_006_930) // 2026-12-23 14:22:10 UTC+8
+
+        // 1. Millisecond timestamp (including JSON quotes/comma) converts to clean normal datetime
+        let msRes = try XCTUnwrap(TimeConverter.convert("\"1798006930456\",", now: now, timeZone: tz))
+        XCTAssertEqual(msRes.sourceDescription, "毫秒级时间戳")
+        XCTAssertTrue(msRes.hasMilliseconds)
+        XCTAssertEqual(msRes.options.first?.value, "2026-12-23 14:22:10")
+        XCTAssertEqual(msRes.options.first(where: { $0.id == "localMs" })?.value, "2026-12-23 14:22:10.456")
+        XCTAssertEqual(msRes.options.first(where: { $0.id == "tsSec" })?.value, "1798006930")
+        XCTAssertEqual(msRes.options.first(where: { $0.id == "tsMs" })?.value, "1798006930456")
+
+        // Auto-detect on millisecond timestamp produces clean datetime without unit suffix pollution
+        let detected = TextTransformCodec.autoDetectDecodes("1798006930456")
+        let tsCandidate = try XCTUnwrap(detected.first(where: { $0.kind == .timestampToDate }))
+        XCTAssertTrue(tsCandidate.title.contains("毫秒级时间戳"))
+        XCTAssertFalse(tsCandidate.output.contains("("))
+        XCTAssertTrue(tsCandidate.output.hasSuffix(".456"))
+
+        // 2. Arbitrary date formats -> timestamps & ISO 8601
+        let inputs = [
+            "2026-12-23 14:22:10",
+            "2026/12/23 14:22:10",
+            "2026.12.23 14:22:10",
+            "20261223142210",
+            "2026年12月23日 14时22分10秒",
+            "2026年12月23日 14:22:10",
+            "2026-12-23T06:22:10Z",
+            "2026-12-23T14:22:10+08:00"
+        ]
+        for input in inputs {
+            let conv = try XCTUnwrap(TimeConverter.convert(input, now: now, timeZone: tz), "Failed to parse \(input)")
+            XCTAssertEqual(conv.options.first(where: { $0.id == "tsSec" })?.value, "1798006930", "Mismatch for \(input)")
+            XCTAssertEqual(conv.options.first(where: { $0.id == "tsMs" })?.value, "1798006930000", "Mismatch for \(input)")
+            XCTAssertEqual(conv.options.first(where: { $0.id == "isoUTC" })?.value, "2026-12-23T06:22:10Z", "Mismatch for \(input)")
+        }
+
+        // 3. Empty input & relative offsets
+        let emptyConv = try XCTUnwrap(TimeConverter.convert("", now: now, timeZone: tz))
+        XCTAssertEqual(emptyConv.sourceDescription, "当前时间")
+        XCTAssertEqual(emptyConv.options.first(where: { $0.id == "tsSec" })?.value, "1798006930")
+
+        let plus2h = try XCTUnwrap(TimeConverter.convert("now + 2h", now: now, timeZone: tz))
+        XCTAssertEqual(plus2h.options.first(where: { $0.id == "local" })?.value, "2026-12-23 16:22:10")
+
+        let yesterday = try XCTUnwrap(TimeConverter.convert("昨天", now: now, timeZone: tz))
+        XCTAssertEqual(yesterday.options.first(where: { $0.id == "local" })?.value, "2026-12-22 14:22:10")
+
+        // 4. Launcher query prefix & direct date detection
+        let prefixed = try XCTUnwrap(TimeConverter.convertFromLauncherQuery("ts 2026-12-23 14:22:10", now: now, timeZone: tz))
+        XCTAssertEqual(prefixed.options.first(where: { $0.id == "tsSec" })?.value, "1798006930")
+        XCTAssertNotNil(TimeConverter.convertFromLauncherQuery("2026年12月23日 14:22:10", now: now, timeZone: tz))
+        XCTAssertNil(TimeConverter.convertFromLauncherQuery("12345", now: now, timeZone: tz))
+    }
 }

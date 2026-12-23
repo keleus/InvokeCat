@@ -7,16 +7,19 @@ enum LauncherMode: Equatable {
     case search
     case clipboard
     case chineseNumeral
+    case timeConverter
     case snippets
 }
 
 enum LauncherResultItem: Identifiable, Equatable {
     case chineseNumeral(kind: String, value: String, subtitle: String)
+    case timeConversion(label: String, value: String, subtitle: String)
     case textTransform(TextTransformCandidate, source: String)
     case snippet(SnippetItem)
     case openClipboard
     case openSnippets
     case openChineseNumeral
+    case openTimeConverter
     case enterCleanMode
     case openSettings(tab: SettingsTab, title: String, subtitle: String)
     case app(AppEntry)
@@ -24,11 +27,13 @@ enum LauncherResultItem: Identifiable, Equatable {
     var id: String {
         switch self {
         case .chineseNumeral(let kind, _, _): return "cn:\(kind)"
+        case .timeConversion(let label, _, _): return "time:\(label)"
         case .textTransform(let candidate, _): return "tx:\(candidate.id)"
         case .snippet(let item): return "snippet:\(item.id.uuidString)"
         case .openClipboard: return "action:clipboard"
         case .openSnippets: return "action:snippets"
         case .openChineseNumeral: return "action:chineseNumeral"
+        case .openTimeConverter: return "action:timeConverter"
         case .enterCleanMode: return "action:cleanMode"
         case .openSettings(let tab, _, _): return "action:settings:\(tab)"
         case .app(let entry): return "app:\(entry.id)"
@@ -105,6 +110,8 @@ final class LauncherViewModel: ObservableObject {
     @Published var filteredSnippets: [SnippetItem] = []
     @Published private(set) var savedSnippetsByNormalizedContent: [String: SnippetItem] = [:]
     @Published var numeralModeItems: [LauncherResultItem] = []
+    @Published var timeConverterResult: TimeConversionResult?
+    @Published var timeConverterItems: [LauncherResultItem] = []
     @Published var selectedIndex: Int = 0
     @Published var toast: LauncherToast?
     @Published var focusRequestID: UUID = UUID()
@@ -215,6 +222,10 @@ final class LauncherViewModel: ObservableObject {
             recomputeChineseNumeralMode()
             return
         }
+        if mode == .timeConverter {
+            recomputeTimeConverterMode()
+            return
+        }
         if mode == .snippets {
             recomputeSnippets()
             return
@@ -230,6 +241,7 @@ final class LauncherViewModel: ObservableObject {
             var candidates: [(item: LauncherResultItem, title: String, frecency: Double)] = []
             let builtIns: [(LauncherResultItem, String)] = [
                 (.openChineseNumeral, "大写数字"),
+                (.openTimeConverter, "时间转换"),
                 (.openClipboard, "剪切板历史"),
                 (.openSnippets, "常用词与备忘"),
                 (.enterCleanMode, "清洁模式")
@@ -261,8 +273,20 @@ final class LauncherViewModel: ObservableObject {
             return
         }
 
-        // 1. Direct instant computation: Chinese numeral uppercase converter (direct number or prefixed query like "大写 10")
-        let directCN = ChineseNumeralConverter.convertFromQuery(trimmed)
+        // 1. Direct instant computation: Timestamp / Date converter & Chinese numeral converter
+        let isDirectTimestamp = TimeConverter.parseTimestamp(trimmed) != nil
+        let directTime = TimeConverter.convertFromLauncherQuery(trimmed, now: now)
+        if let timeRes = directTime {
+            for opt in timeRes.options.prefix(4) {
+                items.append(.timeConversion(
+                    label: opt.label,
+                    value: opt.value,
+                    subtitle: "\(timeRes.sourceDescription) · \(opt.detail)"
+                ))
+            }
+        }
+
+        let directCN = isDirectTimestamp ? nil : ChineseNumeralConverter.convertFromQuery(trimmed)
         if let cn = directCN {
             items.append(.chineseNumeral(
                 kind: "大写金额（金融）",
@@ -285,6 +309,16 @@ final class LauncherViewModel: ObservableObject {
         let autoDecodes = TextTransformCodec.autoDetectDecodes(trimmed)
         for candidate in autoDecodes {
             items.append(.textTransform(candidate, source: trimmed))
+        }
+        if isDirectTimestamp, let tsConv = TimeConverter.convert(trimmed, now: now) {
+            // Offer additional quick formats (ISO 8601 / opposite unit) right below the primary local time
+            for opt in tsConv.options where opt.id == "isoLocal" || opt.id == "isoUTC" {
+                items.append(.timeConversion(
+                    label: opt.label,
+                    value: opt.value,
+                    subtitle: "\(tsConv.sourceDescription) · \(tsConv.relativeDescription)"
+                ))
+            }
         }
         if let firstB64 = autoDecodes.first(where: { $0.kind == .base64Decode }) {
             let reEncoded = TextTransformCandidate(
@@ -392,6 +426,14 @@ final class LauncherViewModel: ObservableObject {
            ) {
             let item: LauncherResultItem = .openChineseNumeral
             launchCandidates.append((item, "大写数字", score + usage.searchBoost(for: item.id, now: now), usage.frecencyScore(for: item.id, now: now)))
+        }
+
+        if let score = bestKeywordScore(
+            query: trimmed,
+            candidates: ["时间转换", "时间", "时间戳", "日期", "日期转换", "timestamp", "time", "date", "ts", "sj", "sjc"]
+        ) {
+            let item: LauncherResultItem = .openTimeConverter
+            launchCandidates.append((item, "时间转换", score + usage.searchBoost(for: item.id, now: now), usage.frecencyScore(for: item.id, now: now)))
         }
 
         if let score = bestKeywordScore(
@@ -1046,11 +1088,34 @@ final class LauncherViewModel: ObservableObject {
         }
     }
 
+    func recomputeTimeConverterMode() {
+        let now = Date()
+        if let result = TimeConverter.convert(query, now: now) {
+            timeConverterResult = result
+            timeConverterItems = result.options.map { opt in
+                .timeConversion(label: opt.label, value: opt.value, subtitle: opt.detail)
+            }
+        } else {
+            timeConverterResult = nil
+            timeConverterItems = []
+        }
+        if selectedIndex >= timeConverterItems.count {
+            selectedIndex = max(0, timeConverterItems.count - 1)
+        }
+    }
+
+    func refreshTimeConverterNow() {
+        guard mode == .timeConverter else { return }
+        recomputeTimeConverterMode()
+        showToast("已刷新当前时间", style: .info)
+    }
+
     var currentCount: Int {
         switch mode {
         case .search: return searchResults.count
         case .clipboard: return filteredClipboardItems.count
         case .chineseNumeral: return numeralModeItems.count
+        case .timeConverter: return timeConverterItems.count
         case .snippets: return filteredSnippets.count
         }
     }
