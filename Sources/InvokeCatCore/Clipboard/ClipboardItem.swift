@@ -81,3 +81,57 @@ public struct ClipboardItem: Identifiable, Codable, Equatable, Sendable {
         }
     }
 }
+
+public struct ClipboardRetentionResult: Equatable, Sendable {
+    public let kept: [ClipboardItem]
+    public let evicted: [ClipboardItem]
+
+    public init(kept: [ClipboardItem], evicted: [ClipboardItem]) {
+        self.kept = kept
+        self.evicted = evicted
+    }
+}
+
+public enum ClipboardRetentionPolicy {
+    /// Applies time-based expiration and optional count limit (`<= 0` = unlimited) to clipboard items.
+    /// Pinned items are always preserved regardless of age or count limit.
+    public static func prune(
+        items: [ClipboardItem],
+        maxItems: Int,
+        retentionPeriod: ClipboardRetentionPeriod,
+        now: Date = Date()
+    ) -> ClipboardRetentionResult {
+        let pinned = items
+            .filter { $0.isPinned }
+            .sorted { $0.createdAt > $1.createdAt }
+        var unpinned = items
+            .filter { !$0.isPinned }
+            .sorted { $0.createdAt > $1.createdAt }
+        var evicted: [ClipboardItem] = []
+
+        if let maxAge = retentionPeriod.timeInterval {
+            let cutoff = now.addingTimeInterval(-maxAge)
+            var withinWindow: [ClipboardItem] = []
+            withinWindow.reserveCapacity(unpinned.count)
+            for item in unpinned {
+                if item.createdAt >= cutoff {
+                    withinWindow.append(item)
+                } else {
+                    evicted.append(item)
+                }
+            }
+            unpinned = withinWindow
+        }
+
+        if maxItems > 0 {
+            let effectiveMax = max(20, maxItems)
+            let allowedUnpinned = max(0, effectiveMax - pinned.count)
+            if unpinned.count > allowedUnpinned {
+                evicted.append(contentsOf: unpinned[allowedUnpinned...])
+                unpinned = Array(unpinned.prefix(allowedUnpinned))
+            }
+        }
+
+        return ClipboardRetentionResult(kept: pinned + unpinned, evicted: evicted)
+    }
+}

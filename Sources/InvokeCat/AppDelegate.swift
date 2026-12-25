@@ -126,6 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         CloudSyncManager.shared.onRemoteSettingsApplied = { [weak self] in
             self?.registerHotKeys()
+            ClipboardManager.shared.applyRetentionPolicy()
         }
 
         MouseSelectionMonitor.shared.onTextSelected = { text, point, immediateExpand in

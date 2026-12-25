@@ -103,6 +103,12 @@ struct SelectionCircleButtonView: View {
     }
 }
 
+private enum SelectionPopoverLayout {
+    static let horizontalInset: CGFloat = 16
+    static let trailingAccessorySize: CGFloat = 24
+    static let trailingAccessorySpacing: CGFloat = 8
+}
+
 struct SelectionPopoverView: View {
     @ObservedObject var viewModel: SelectionActionViewModel
     var width: CGFloat = 480
@@ -130,7 +136,7 @@ struct SelectionPopoverView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(p.onSurfaceMuted)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, SelectionPopoverLayout.horizontalInset)
                     .padding(.vertical, 14)
             } else {
                 ScrollViewReader { proxy in
@@ -171,7 +177,7 @@ struct SelectionPopoverView: View {
 
                                 if index < viewModel.rows.count - 1 {
                                     MD3Divider()
-                                        .padding(.horizontal, 16)
+                                        .padding(.horizontal, SelectionPopoverLayout.horizontalInset)
                                 }
                             }
                         }
@@ -223,14 +229,14 @@ struct SelectionPopoverView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, SelectionPopoverLayout.horizontalInset)
             .padding(.bottom, 8)
         }
         .background(p.surfaceContainerLowest)
     }
 
     private func headerBar(_ p: MD3Palette) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: SelectionPopoverLayout.trailingAccessorySpacing) {
             if let page = viewModel.currentSubmenuPage {
                 Button {
                     viewModel.popSubmenu()
@@ -304,18 +310,22 @@ struct SelectionPopoverView: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(p.onSurfaceMuted)
-                    .frame(width: 22, height: 22)
+                    .frame(
+                        width: SelectionPopoverLayout.trailingAccessorySize,
+                        height: SelectionPopoverLayout.trailingAccessorySize
+                    )
                     .background(p.surfaceContainer, in: Circle())
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, SelectionPopoverLayout.horizontalInset)
         .frame(height: 40)
         .background(p.surfaceContainerLowest)
     }
 
     private func footerBar(_ p: MD3Palette) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: SelectionPopoverLayout.trailingAccessorySpacing) {
             if viewModel.rows.count > 1 {
                 MD3KeyHint("↑↓", "选择")
             }
@@ -384,15 +394,18 @@ struct SelectionPopoverView: View {
 
             Button(action: onOpenSettings) {
                 Image(systemName: "gearshape")
-                    .font(.system(size: 11.5))
+                    .font(.system(size: 12))
                     .foregroundStyle(p.onSurfaceMuted)
-                    .frame(width: 22, height: 22)
-                    .contentShape(Rectangle())
+                    .frame(
+                        width: SelectionPopoverLayout.trailingAccessorySize,
+                        height: SelectionPopoverLayout.trailingAccessorySize
+                    )
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .help("偏好设置")
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, SelectionPopoverLayout.horizontalInset)
         .frame(height: 34)
         .background(p.surfaceContainerLow)
     }
@@ -407,8 +420,14 @@ private struct SelectionRowItem: View {
     let onPrimaryAction: () -> Void
     let onOpenSubmenu: () -> Void
 
+    @State private var isSubmenuButtonHovered = false
+
     private var highlightMultiRow: Bool {
         !isSingleRow && isSelected
+    }
+
+    private var hasSecondarySubmenuButton: Bool {
+        row.allowsSubmenu && !row.opensSubmenu && row.copyValue != nil
     }
 
     var body: some View {
@@ -419,10 +438,25 @@ private struct SelectionRowItem: View {
         }
     }
 
+    private func trailingChevronIndicator(highlighted: Bool, hovered: Bool = false) -> some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(highlighted || hovered ? p.primary : p.onSurfaceMuted)
+            .frame(
+                width: SelectionPopoverLayout.trailingAccessorySize,
+                height: SelectionPopoverLayout.trailingAccessorySize
+            )
+            .background(
+                hovered ? p.surfaceContainerLowest.opacity(0.8) : Color.clear,
+                in: Circle()
+            )
+            .contentShape(Circle())
+    }
+
     private var compactActionBody: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: SelectionPopoverLayout.trailingAccessorySpacing) {
             Button(action: onPrimaryAction) {
-                HStack(spacing: 10) {
+                HStack(spacing: 0) {
                     if let iconName = row.iconName {
                         Image(systemName: iconName)
                             .font(.system(size: 12.5, weight: .semibold))
@@ -432,19 +466,22 @@ private struct SelectionRowItem: View {
                                 Circle()
                                     .fill(isSelected ? p.primaryContainer : p.surfaceContainer)
                             )
+                            .padding(.trailing, 10)
                     }
 
                     Text(row.title)
                         .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                         .foregroundStyle(isSelected ? p.onSecondaryContainer : p.onSurface)
                         .lineLimit(1)
+                        .layoutPriority(1)
 
-                    Spacer(minLength: 8)
+                    Spacer(minLength: 10)
 
                     if isCopied {
                         Label("已复制", systemImage: "checkmark.circle.fill")
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(p.success)
+                            .fixedSize()
                     } else if let subtitle = row.subtitle, !subtitle.isEmpty {
                         Text(subtitle)
                             .font(.system(size: 11, design: row.id == .copyAsBase64 ? .monospaced : .default))
@@ -453,32 +490,26 @@ private struct SelectionRowItem: View {
                             .truncationMode(.tail)
                     }
 
-                    if row.opensSubmenu {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(isSelected ? p.primary : p.onSurfaceMuted)
+                    if !hasSecondarySubmenuButton {
+                        trailingChevronIndicator(highlighted: isSelected)
+                            .padding(.leading, SelectionPopoverLayout.trailingAccessorySpacing)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
-            if row.allowsSubmenu && !row.opensSubmenu && row.copyValue != nil {
+            if hasSecondarySubmenuButton {
                 Button(action: onOpenSubmenu) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(isSelected ? p.primary : p.onSurfaceMuted)
-                        .frame(width: 24, height: 24)
-                        .background(
-                            isSelected ? p.surfaceContainerLowest.opacity(0.7) : Color.clear,
-                            in: Circle()
-                        )
+                    trailingChevronIndicator(highlighted: isSelected, hovered: isSubmenuButtonHovered)
                 }
                 .buttonStyle(.plain)
+                .onHover { isSubmenuButtonHovered = $0 }
                 .help("继续编解码 (→)")
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, SelectionPopoverLayout.horizontalInset)
         .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(isSelected ? p.secondaryContainer.opacity(0.55) : Color.clear)
@@ -492,73 +523,75 @@ private struct SelectionRowItem: View {
     }
 
     private var standardRowBody: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: SelectionPopoverLayout.trailingAccessorySpacing) {
             Button(action: onPrimaryAction) {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Text(rowHeaderLabel)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(highlightMultiRow ? p.primary : p.onSurfaceMuted)
-
-                        if let phonetic = row.phonetic, !phonetic.isEmpty {
-                            Text(phonetic)
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(p.onSurfaceMuted)
-                                .lineLimit(1)
-                        }
-
-                        Spacer()
-
-                        if row.isLoading {
-                            ProgressView()
-                                .controlSize(.mini)
-                        } else if isCopied {
-                            Label("已复制", systemImage: "checkmark.circle.fill")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(p.success)
-                        } else if row.opensSubmenu {
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10.5, weight: .semibold))
+                HStack(spacing: SelectionPopoverLayout.trailingAccessorySpacing) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Text(rowHeaderLabel)
+                                .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(highlightMultiRow ? p.primary : p.onSurfaceMuted)
-                        } else if let subtitle = row.subtitle, !row.isError {
-                            Text(subtitle)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(p.onSurfaceMuted)
-                        }
-                    }
 
-                    if !row.content.isEmpty {
-                        Text(row.content)
-                            .font(usesMonospaceContent
-                                  ? .system(size: 12, design: .monospaced)
-                                  : .system(size: isSingleRow ? 13.5 : 13))
-                            .lineSpacing(isSingleRow ? 3.5 : 2.5)
-                            .foregroundStyle(
-                                row.isError
-                                    ? p.error
-                                    : (row.opensSubmenu ? p.onSurfaceVariant : (highlightMultiRow ? p.onSecondaryContainer : p.onSurface))
-                            )
-                            .lineLimit(contentLineLimit)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+                            if let phonetic = row.phonetic, !phonetic.isEmpty {
+                                Text(phonetic)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(p.onSurfaceMuted)
+                                    .lineLimit(1)
+                            }
 
-                    if !row.dictionaryEntries.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(Array(row.dictionaryEntries.enumerated()), id: \.offset) { _, entry in
-                                HStack(alignment: .top, spacing: 6) {
-                                    Text(entry.partOfSpeech)
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundStyle(p.onSurfaceMuted)
-                                        .frame(minWidth: 28, alignment: .leading)
-                                    Text(entry.terms.joined(separator: "；"))
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(p.onSurfaceVariant)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
+                            Spacer()
+
+                            if row.isLoading {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            } else if isCopied {
+                                Label("已复制", systemImage: "checkmark.circle.fill")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(p.success)
+                            } else if let subtitle = row.subtitle, !row.isError {
+                                Text(subtitle)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(p.onSurfaceMuted)
                             }
                         }
-                        .padding(.top, 2)
+
+                        if !row.content.isEmpty {
+                            Text(row.content)
+                                .font(usesMonospaceContent
+                                      ? .system(size: 12, design: .monospaced)
+                                      : .system(size: isSingleRow ? 13.5 : 13))
+                                .lineSpacing(isSingleRow ? 3.5 : 2.5)
+                                .foregroundStyle(
+                                    row.isError
+                                        ? p.error
+                                        : (row.opensSubmenu ? p.onSurfaceVariant : (highlightMultiRow ? p.onSecondaryContainer : p.onSurface))
+                                )
+                                .lineLimit(contentLineLimit)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+
+                        if !row.dictionaryEntries.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(Array(row.dictionaryEntries.enumerated()), id: \.offset) { _, entry in
+                                    HStack(alignment: .top, spacing: 6) {
+                                        Text(entry.partOfSpeech)
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .foregroundStyle(p.onSurfaceMuted)
+                                            .frame(minWidth: 28, alignment: .leading)
+                                        Text(entry.terms.joined(separator: "；"))
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(p.onSurfaceVariant)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                }
+                            }
+                            .padding(.top, 2)
+                        }
+                    }
+
+                    if row.opensSubmenu {
+                        trailingChevronIndicator(highlighted: highlightMultiRow)
                     }
                 }
                 .contentShape(Rectangle())
@@ -566,22 +599,16 @@ private struct SelectionRowItem: View {
             .buttonStyle(.plain)
 
             // Only show secondary-encode button on decode/transform rows (NEVER on translation results!)
-            if row.allowsSubmenu && !row.opensSubmenu && row.copyValue != nil {
+            if hasSecondarySubmenuButton {
                 Button(action: onOpenSubmenu) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(highlightMultiRow ? p.primary : p.onSurfaceMuted)
-                        .frame(width: 24, height: 24)
-                        .background(
-                            highlightMultiRow ? p.surfaceContainerLowest.opacity(0.7) : Color.clear,
-                            in: Circle()
-                        )
+                    trailingChevronIndicator(highlighted: highlightMultiRow, hovered: isSubmenuButtonHovered)
                 }
                 .buttonStyle(.plain)
+                .onHover { isSubmenuButtonHovered = $0 }
                 .help("继续编解码 (→)")
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, SelectionPopoverLayout.horizontalInset)
         .padding(.vertical, isSingleRow ? 14 : 11)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(highlightMultiRow ? p.secondaryContainer.opacity(0.55) : Color.clear)

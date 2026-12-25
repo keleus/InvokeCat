@@ -54,6 +54,7 @@ public struct SyncableSettingsPayload: Codable, Equatable, Sendable {
     // Clipboard preferences (settings only, NOT clipboard history)
     public var clipboardEnabled: Bool
     public var clipboardMaxItems: Int
+    public var clipboardRetentionPeriod: ClipboardRetentionPeriod?
     public var clipboardAutoPaste: Bool
 
     // Selection (划词)
@@ -86,6 +87,7 @@ public struct SyncableSettingsPayload: Codable, Equatable, Sendable {
         self.clipboardHotKey = settings.clipboardHotKey
         self.clipboardEnabled = settings.clipboardEnabled
         self.clipboardMaxItems = settings.clipboardMaxItems
+        self.clipboardRetentionPeriod = settings.resolvedClipboardRetentionPeriod
         self.clipboardAutoPaste = settings.clipboardAutoPaste
         self.selectionEnabled = settings.selectionEnabled
         self.selectionTriggerMode = settings.resolvedTriggerMode
@@ -115,6 +117,7 @@ public struct SyncableSettingsPayload: Codable, Equatable, Sendable {
         target.clipboardHotKey = clipboardHotKey
         target.clipboardEnabled = clipboardEnabled
         target.clipboardMaxItems = clipboardMaxItems
+        target.clipboardRetentionPeriod = clipboardRetentionPeriod ?? .forever
         target.clipboardAutoPaste = clipboardAutoPaste
         target.selectionEnabled = selectionEnabled
         target.selectionTriggerMode = selectionTriggerMode

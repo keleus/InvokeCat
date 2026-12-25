@@ -1535,4 +1535,163 @@ final class InvokeCatCoreTests: XCTestCase {
         XCTAssertNotNil(TimeConverter.convertFromLauncherQuery("2026年12月23日 14:22:10", now: now, timeZone: tz))
         XCTAssertNil(TimeConverter.convertFromLauncherQuery("12345", now: now, timeZone: tz))
     }
+
+    // MARK: - Clipboard Retention Policy Tests
+
+    func testClipboardRetentionUnlimitedCountAndTimeBasedPruning() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let sevenDays: TimeInterval = 7 * 24 * 3600
+
+        let oldPinned = ClipboardItem(
+            kind: .text,
+            text: "old-pinned",
+            createdAt: now.addingTimeInterval(-90 * 24 * 3600),
+            isPinned: true,
+            contentHash: "pin-old"
+        )
+        let exactBoundary = ClipboardItem(
+            kind: .text,
+            text: "boundary",
+            createdAt: now.addingTimeInterval(-sevenDays),
+            isPinned: false,
+            contentHash: "boundary"
+        )
+        let justExpired = ClipboardItem(
+            kind: .text,
+            text: "expired",
+            createdAt: now.addingTimeInterval(-(sevenDays + 1)),
+            isPinned: false,
+            contentHash: "expired"
+        )
+
+        var items: [ClipboardItem] = [oldPinned, exactBoundary, justExpired]
+        for idx in 0..<250 {
+            items.append(ClipboardItem(
+                kind: .text,
+                text: "recent-\(idx)",
+                createdAt: now.addingTimeInterval(-TimeInterval(idx * 60)),
+                isPinned: false,
+                contentHash: "recent-\(idx)"
+            ))
+        }
+
+        // Unlimited count + 7 days retention: keeps all 250 recent + boundary + old pinned; evicts only justExpired
+        let timedResult = ClipboardRetentionPolicy.prune(
+            items: items,
+            maxItems: AppSettingsData.clipboardMaxItemsUnlimited,
+            retentionPeriod: .sevenDays,
+            now: now
+        )
+        XCTAssertEqual(timedResult.evicted.map(\.contentHash), ["expired"])
+        XCTAssertEqual(timedResult.kept.count, 252)
+        XCTAssertEqual(timedResult.kept.first?.contentHash, "pin-old")
+        XCTAssertTrue(timedResult.kept.contains(where: { $0.contentHash == "boundary" }))
+
+        // Unlimited count + forever retention: evicts nothing
+        let foreverResult = ClipboardRetentionPolicy.prune(
+            items: items,
+            maxItems: AppSettingsData.clipboardMaxItemsUnlimited,
+            retentionPeriod: .forever,
+            now: now
+        )
+        XCTAssertTrue(foreverResult.evicted.isEmpty)
+        XCTAssertEqual(foreverResult.kept.count, items.count)
+    }
+
+    func testClipboardRetentionCombinedCountAndTimeLimit() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var items: [ClipboardItem] = [
+            ClipboardItem(
+                kind: .text,
+                text: "pinned-1",
+                createdAt: now.addingTimeInterval(-365 * 24 * 3600),
+                isPinned: true,
+                contentHash: "p1"
+            ),
+            ClipboardItem(
+                kind: .text,
+                text: "pinned-2",
+                createdAt: now.addingTimeInterval(-10 * 24 * 3600),
+                isPinned: true,
+                contentHash: "p2"
+            ),
+            ClipboardItem(
+                kind: .text,
+                text: "expired-unpinned",
+                createdAt: now.addingTimeInterval(-4 * 24 * 3600),
+                isPinned: false,
+                contentHash: "expired"
+            )
+        ]
+
+        // Add 25 fresh unpinned items (within 3 days)
+        for idx in 0..<25 {
+            items.append(ClipboardItem(
+                kind: .text,
+                text: "fresh-\(idx)",
+                createdAt: now.addingTimeInterval(-TimeInterval(idx * 60)),
+                isPinned: false,
+                contentHash: "fresh-\(idx)"
+            ))
+        }
+
+        // Max 20 total items (2 pinned + 18 newest unpinned) AND max 3 days age
+        let result = ClipboardRetentionPolicy.prune(
+            items: items,
+            maxItems: 20,
+            retentionPeriod: .threeDays,
+            now: now
+        )
+        XCTAssertEqual(result.kept.count, 20)
+        XCTAssertEqual(result.kept.prefix(2).map(\.contentHash), ["p2", "p1"])
+        XCTAssertEqual(result.evicted.count, 8) // 1 expired + 7 oldest fresh items
+        XCTAssertTrue(result.evicted.contains(where: { $0.contentHash == "expired" }))
+        XCTAssertTrue(result.kept.contains(where: { $0.contentHash == "fresh-0" }))
+        XCTAssertTrue(result.kept.contains(where: { $0.contentHash == "fresh-17" }))
+        XCTAssertFalse(result.kept.contains(where: { $0.contentHash == "fresh-18" }))
+    }
+
+    func testClipboardRetentionSettingsBackwardCompatibilityAndSync() throws {
+        // Legacy local settings JSON without clipboardRetentionPeriod decodes cleanly
+        var baseSettings = AppSettingsData()
+        baseSettings.clipboardMaxItems = 100
+        let baseData = try JSONEncoder().encode(baseSettings)
+        var legacyDict = try XCTUnwrap(try JSONSerialization.jsonObject(with: baseData) as? [String: Any])
+        legacyDict.removeValue(forKey: "clipboardRetentionPeriod")
+        let legacyJSON = try JSONSerialization.data(withJSONObject: legacyDict)
+        let decodedLegacy = try JSONDecoder().decode(AppSettingsData.self, from: legacyJSON)
+        XCTAssertEqual(decodedLegacy.clipboardMaxItems, 100)
+        XCTAssertEqual(decodedLegacy.resolvedClipboardMaxItems, 100)
+        XCTAssertNil(decodedLegacy.clipboardRetentionPeriod)
+        XCTAssertEqual(decodedLegacy.resolvedClipboardRetentionPeriod, .forever)
+
+        // Unlimited count + time-based retention sync round-trip
+        var settings = AppSettingsData()
+        settings.clipboardMaxItems = AppSettingsData.clipboardMaxItemsUnlimited
+        settings.clipboardRetentionPeriod = .thirtyDays
+        XCTAssertNil(settings.resolvedClipboardMaxItems)
+        XCTAssertEqual(settings.resolvedClipboardRetentionPeriod, .thirtyDays)
+
+        let payload = settings.extractSyncableSettings()
+        XCTAssertEqual(payload.clipboardMaxItems, 0)
+        XCTAssertEqual(payload.clipboardRetentionPeriod, .thirtyDays)
+
+        var target = AppSettingsData()
+        payload.apply(to: &target)
+        XCTAssertEqual(target.clipboardMaxItems, 0)
+        XCTAssertNil(target.resolvedClipboardMaxItems)
+        XCTAssertEqual(target.resolvedClipboardRetentionPeriod, .thirtyDays)
+
+        // Legacy SyncableSettingsPayload JSON missing clipboardRetentionPeriod decodes cleanly
+        let encoded = try JSONEncoder().encode(payload)
+        var dict = try XCTUnwrap(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        dict.removeValue(forKey: "clipboardRetentionPeriod")
+        let legacyPayloadData = try JSONSerialization.data(withJSONObject: dict)
+        let decodedPayload = try JSONDecoder().decode(SyncableSettingsPayload.self, from: legacyPayloadData)
+        XCTAssertNil(decodedPayload.clipboardRetentionPeriod)
+        var legacyTarget = AppSettingsData()
+        legacyTarget.clipboardRetentionPeriod = .sevenDays
+        decodedPayload.apply(to: &legacyTarget)
+        XCTAssertEqual(legacyTarget.resolvedClipboardRetentionPeriod, .forever)
+    }
 }

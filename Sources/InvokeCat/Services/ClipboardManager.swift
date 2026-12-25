@@ -12,6 +12,7 @@ final class ClipboardManager: ObservableObject {
     private var timer: Timer?
     private var lastChangeCount: Int = NSPasteboard.general.changeCount
     private var suppressUntil: Date = .distantPast
+    private var lastRetentionCheckAt: Date = .distantPast
     private let historyFileURL: URL
     private let imagesDirectoryURL: URL
     private let thumbnailCache: NSCache<NSString, NSImage> = {
@@ -179,6 +180,15 @@ final class ClipboardManager: ObservableObject {
         saveHistory()
     }
 
+    /// Re-applies the active clipboard retention policy (count limit and/or time window),
+    /// removing expired or excess unpinned items and cleaning up their image files.
+    func applyRetentionPolicy(now: Date = Date()) {
+        lastRetentionCheckAt = now
+        if pruneItems(now: now) {
+            saveHistory()
+        }
+    }
+
     /// Writes a plain string to the system pasteboard (and optionally records or skips recording).
     func copyPlainText(_ text: String, recordInHistory: Bool = true) {
         let pb = NSPasteboard.general
@@ -269,6 +279,8 @@ final class ClipboardManager: ObservableObject {
     }
 
     private func checkPasteboard() {
+        performPeriodicRetentionCheckIfNeeded()
+
         let pb = NSPasteboard.general
         guard pb.changeCount != lastChangeCount else { return }
         lastChangeCount = pb.changeCount
@@ -325,8 +337,9 @@ final class ClipboardManager: ObservableObject {
         if let imageData = extractPNGData(from: pb) {
             let hash = sha256(imageData.pngData)
             if let existingIdx = items.firstIndex(where: { $0.contentHash == hash }) {
-                items[existingIdx].createdAt = Date()
-                items = sortedItems()
+                let now = Date()
+                items[existingIdx].createdAt = now
+                pruneItems(now: now)
                 saveHistory()
                 return
             }
@@ -364,37 +377,50 @@ final class ClipboardManager: ObservableObject {
         return nil
     }
 
+    private func performPeriodicRetentionCheckIfNeeded(now: Date = Date()) {
+        guard AppSettingsStore.shared.data.resolvedClipboardRetentionPeriod != .forever else {
+            return
+        }
+        guard now.timeIntervalSince(lastRetentionCheckAt) >= 60 else {
+            return
+        }
+        applyRetentionPolicy(now: now)
+    }
+
     private func insertOrPromote(_ newItem: ClipboardItem) {
+        let now = Date()
         if let existingIdx = items.firstIndex(where: { $0.contentHash == newItem.contentHash }) {
             let wasPinned = items[existingIdx].isPinned
             var promoted = items[existingIdx]
-            promoted.createdAt = Date()
+            promoted.createdAt = now
             promoted.isPinned = wasPinned
             items[existingIdx] = promoted
         } else {
             items.insert(newItem, at: 0)
         }
 
-        trimToLimit()
-        items = sortedItems()
+        pruneItems(now: now)
         saveHistory()
     }
 
-    private func trimToLimit() {
-        let maxCount = max(20, AppSettingsStore.shared.data.clipboardMaxItems)
-        let pinned = items.filter { $0.isPinned }
-        var unpinned = items.filter { !$0.isPinned }.sorted { $0.createdAt > $1.createdAt }
-        let allowedUnpinned = max(0, maxCount - pinned.count)
-        if unpinned.count > allowedUnpinned {
-            let evicted = unpinned[allowedUnpinned...]
-            for item in evicted {
-                if let url = imageURL(for: item) {
-                    try? FileManager.default.removeItem(at: url)
-                }
+    @discardableResult
+    private func pruneItems(now: Date = Date()) -> Bool {
+        let settings = AppSettingsStore.shared.data
+        let result = ClipboardRetentionPolicy.prune(
+            items: items,
+            maxItems: settings.clipboardMaxItems,
+            retentionPeriod: settings.resolvedClipboardRetentionPeriod,
+            now: now
+        )
+        for item in result.evicted {
+            if let url = imageURL(for: item) {
+                try? FileManager.default.removeItem(at: url)
             }
-            unpinned = Array(unpinned.prefix(allowedUnpinned))
         }
-        items = pinned + unpinned
+        if !result.evicted.isEmpty || result.kept != items {
+            items = result.kept
+        }
+        return !result.evicted.isEmpty
     }
 
     private func sortedItems() -> [ClipboardItem] {
@@ -421,6 +447,7 @@ final class ClipboardManager: ObservableObject {
             if lhs.isPinned != rhs.isPinned { return lhs.isPinned }
             return lhs.createdAt > rhs.createdAt
         }
+        applyRetentionPolicy()
     }
 
     private func saveHistory() {

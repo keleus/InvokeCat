@@ -100,6 +100,46 @@ public struct HotKeyCombo: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+public enum ClipboardRetentionPeriod: String, Codable, CaseIterable, Identifiable, Sendable {
+    case oneDay
+    case threeDays
+    case sevenDays
+    case fourteenDays
+    case thirtyDays
+    case ninetyDays
+    case oneYear
+    case forever
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .oneDay: return "24 小时"
+        case .threeDays: return "3 天"
+        case .sevenDays: return "7 天"
+        case .fourteenDays: return "14 天"
+        case .thirtyDays: return "30 天"
+        case .ninetyDays: return "90 天"
+        case .oneYear: return "1 年"
+        case .forever: return "不限制"
+        }
+    }
+
+    /// Retention duration in seconds, or `nil` when unlimited (`.forever`).
+    public var timeInterval: TimeInterval? {
+        switch self {
+        case .oneDay: return 24 * 3600
+        case .threeDays: return 3 * 24 * 3600
+        case .sevenDays: return 7 * 24 * 3600
+        case .fourteenDays: return 14 * 24 * 3600
+        case .thirtyDays: return 30 * 24 * 3600
+        case .ninetyDays: return 90 * 24 * 3600
+        case .oneYear: return 365 * 24 * 3600
+        case .forever: return nil
+        }
+    }
+}
+
 public enum WindowSurfaceStyle: String, Codable, CaseIterable, Identifiable, Sendable {
     case solid
     case liquidGlass
@@ -221,8 +261,11 @@ public struct AppSettingsData: Codable, Equatable, Sendable {
     public var hasMigratedInputPrimary: Bool? = false
 
     // Clipboard
+    public static let clipboardMaxItemsUnlimited = 0
+
     public var clipboardEnabled: Bool = true
     public var clipboardMaxItems: Int = 200
+    public var clipboardRetentionPeriod: ClipboardRetentionPeriod? = .forever
     public var clipboardAutoPaste: Bool = true
 
     // Selection (划词)
@@ -276,6 +319,16 @@ public struct AppSettingsData: Codable, Equatable, Sendable {
 
     public var resolvedSurfaceStyle: WindowSurfaceStyle {
         surfaceStyle ?? .solid
+    }
+
+    /// Maximum total items to keep, or `nil` when unlimited (`clipboardMaxItems <= 0`).
+    public var resolvedClipboardMaxItems: Int? {
+        guard clipboardMaxItems > 0 else { return nil }
+        return max(20, clipboardMaxItems)
+    }
+
+    public var resolvedClipboardRetentionPeriod: ClipboardRetentionPeriod {
+        clipboardRetentionPeriod ?? .forever
     }
 
     public var resolvedHoverToTrigger: Bool {

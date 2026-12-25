@@ -37,7 +37,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .snippets: return "本地 AES-256-GCM 加密存储银行卡、API Key 与备忘，主启动器可直接搜索"
         case .selection: return "触发方式（悬停 / 点击 / 鼠标长按 / 快捷键）与按应用禁用"
         case .translation: return "管理内置词典、Bilibili、Google 与自定义多大模型渠道"
-        case .clipboard: return "历史记录容量、自动粘贴与数据管理"
+        case .clipboard: return "历史记录保留策略、自动粘贴与数据管理"
         case .sync: return "端到端加密同步偏好设置与常用词（支持 iCloud Drive 与自定义网盘目录）"
         }
     }
@@ -74,6 +74,7 @@ struct SettingsView: View {
     @ObservedObject var appSearch = AppSearchService.shared
     @ObservedObject var inputSourceManager = InputSourceManager.shared
     @ObservedObject var snippetStore = SnippetStore.shared
+    @ObservedObject var clipboardManager = ClipboardManager.shared
     @ObservedObject var cloudSync = CloudSyncManager.shared
     @ObservedObject var updateManager = UpdateManager.shared
     @Binding var selectedTab: SettingsTab
@@ -1610,6 +1611,41 @@ struct SettingsView: View {
 
     // MARK: - Clipboard Content
 
+    private var clipboardMaxItemsBinding: Binding<Int> {
+        Binding(
+            get: {
+                let value = store.data.clipboardMaxItems
+                return value <= 0 ? AppSettingsData.clipboardMaxItemsUnlimited : value
+            },
+            set: { newValue in
+                store.data.clipboardMaxItems = newValue
+                clipboardManager.applyRetentionPolicy()
+            }
+        )
+    }
+
+    private var clipboardRetentionPeriodBinding: Binding<ClipboardRetentionPeriod> {
+        Binding(
+            get: { store.data.resolvedClipboardRetentionPeriod },
+            set: { newValue in
+                store.data.clipboardRetentionPeriod = newValue
+                clipboardManager.applyRetentionPolicy()
+            }
+        )
+    }
+
+    private var clipboardMaxItemsOptions: [MD3DropdownOption<Int>] {
+        var values = [50, 100, 200, 500, 1000]
+        let current = store.data.clipboardMaxItems
+        if current > 0 && !values.contains(current) {
+            values.append(current)
+            values.sort()
+        }
+        var options = values.map { MD3DropdownOption($0, title: "\($0) 条") }
+        options.append(MD3DropdownOption(AppSettingsData.clipboardMaxItemsUnlimited, title: "不限制"))
+        return options
+    }
+
     private func clipboardContent(_ p: MD3Palette) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             MD3SettingsCard(title: "记录与粘贴", p: p) {
@@ -1633,33 +1669,48 @@ struct SettingsView: View {
 
                 MD3Divider()
 
-                MD3SettingsRow(title: "最大保留条数", p: p) {
+                MD3SettingsRow(
+                    title: "最大保留条数",
+                    subtitle: "超出后自动清理最早的未置顶记录；设为“不限制”时仅按保留时间或手动清理",
+                    p: p
+                ) {
                     MD3Dropdown(
-                        selection: $store.data.clipboardMaxItems,
-                        options: [
-                            MD3DropdownOption(50, title: "50 条"),
-                            MD3DropdownOption(100, title: "100 条"),
-                            MD3DropdownOption(200, title: "200 条"),
-                            MD3DropdownOption(500, title: "500 条")
-                        ],
-                        width: 118
+                        selection: clipboardMaxItemsBinding,
+                        options: clipboardMaxItemsOptions,
+                        width: 124
+                    )
+                }
+
+                MD3Divider()
+
+                MD3SettingsRow(
+                    title: "保留时间",
+                    subtitle: "超过设定时间后自动清理未置顶记录，置顶记录不受影响",
+                    p: p
+                ) {
+                    MD3Dropdown(
+                        selection: clipboardRetentionPeriodBinding,
+                        options: ClipboardRetentionPeriod.allCases.map {
+                            MD3DropdownOption($0, title: $0.title)
+                        },
+                        width: 124
                     )
                 }
             }
 
             MD3SettingsCard(title: "存储管理", p: p) {
                 HStack(spacing: 8) {
-                    Text("已保存 \(ClipboardManager.shared.items.count) 条记录")
+                    Text("已保存 \(clipboardManager.items.count) 条记录")
                         .font(.system(size: 12))
                         .foregroundStyle(p.onSurfaceVariant)
                     Spacer()
                     Button("清空未置顶") {
-                        ClipboardManager.shared.clearUnpinned()
+                        clipboardManager.clearUnpinned()
                     }
                     .buttonStyle(MD3OutlinedButtonStyle())
 
                     Button("清空全部") {
-                        ClipboardManager.shared.clearAll()
+                        clipboardManager.clearAll()
                     }
                     .buttonStyle(MD3FilledButtonStyle(isDestructive: true))
                 }
