@@ -101,6 +101,13 @@ extension Color {
 
 // MARK: - Material Design 3 Reusable Primitives
 
+enum MD3Typography {
+    static let rowTitle = Font.system(size: 12.5, weight: .medium)
+    static let control = Font.system(size: 12, weight: .medium)
+    static let supporting = Font.system(size: 11.5)
+    static let caption = Font.system(size: 11)
+}
+
 struct MD3Divider: View {
     @Environment(\.colorScheme) private var colorScheme
     var body: some View {
@@ -139,9 +146,40 @@ struct MD3KeyHint: View {
                 .padding(.vertical, 1.5)
                 .background(p.surfaceContainer, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             Text(label)
-                .font(.system(size: 11))
+                .font(MD3Typography.caption)
                 .foregroundStyle(p.onSurfaceMuted)
         }
+    }
+}
+
+struct MD3RowBackground: ViewModifier {
+    let p: MD3Palette
+    let isSelected: Bool
+    let radius: CGFloat
+    var idle: Color = .clear
+    @State private var hovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(isSelected ? p.secondaryContainer : (hovered ? p.surfaceContainer : idle),
+                        in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .onHover { hovered = $0 }
+    }
+}
+
+private struct MD3ButtonFeedback: ViewModifier {
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                if enabled && hovered {
+                    Capsule().fill(Color.primary.opacity(0.07)).allowsHitTesting(false)
+                }
+            }
+            .opacity(enabled ? 1 : 0.5)
+            .onHover { hovered = $0 }
     }
 }
 
@@ -152,7 +190,7 @@ struct MD3FilledButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let p = MD3Palette(colorScheme)
         configuration.label
-            .font(.system(size: 12, weight: .medium))
+            .font(MD3Typography.control)
             .foregroundStyle(isDestructive ? p.onError : p.onPrimary)
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
@@ -160,6 +198,7 @@ struct MD3FilledButtonStyle: ButtonStyle {
                 Capsule()
                     .fill((isDestructive ? p.error : p.primary).opacity(configuration.isPressed ? 0.85 : 1.0))
             )
+            .modifier(MD3ButtonFeedback())
     }
 }
 
@@ -169,7 +208,7 @@ struct MD3TonalButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let p = MD3Palette(colorScheme)
         configuration.label
-            .font(.system(size: 12, weight: .medium))
+            .font(MD3Typography.control)
             .foregroundStyle(p.onSecondaryContainer)
             .padding(.horizontal, 12)
             .padding(.vertical, 5.5)
@@ -177,6 +216,7 @@ struct MD3TonalButtonStyle: ButtonStyle {
                 Capsule()
                     .fill(p.secondaryContainer.opacity(configuration.isPressed ? 0.78 : 1.0))
             )
+            .modifier(MD3ButtonFeedback())
     }
 }
 
@@ -186,7 +226,7 @@ struct MD3OutlinedButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let p = MD3Palette(colorScheme)
         configuration.label
-            .font(.system(size: 12, weight: .medium))
+            .font(MD3Typography.control)
             .foregroundStyle(p.primary)
             .padding(.horizontal, 12)
             .padding(.vertical, 5)
@@ -198,6 +238,7 @@ struct MD3OutlinedButtonStyle: ButtonStyle {
                 Capsule()
                     .strokeBorder(p.outline, lineWidth: 1)
             )
+            .modifier(MD3ButtonFeedback())
     }
 }
 
@@ -415,7 +456,7 @@ struct MD3ActionMenuButton: View {
                 Image(systemName: systemImage)
                     .font(.system(size: 11, weight: .semibold))
                 Text(title)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(MD3Typography.control)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9.5, weight: .semibold))
                     .rotationEffect(.degrees(isExpanded ? 180 : 0))
@@ -458,7 +499,7 @@ struct MD3ActionMenuButton: View {
         VStack(alignment: .leading, spacing: 2) {
             if items.isEmpty {
                 Text("无可选项")
-                    .font(.system(size: 11.5))
+                    .font(MD3Typography.supporting)
                     .foregroundStyle(p.onSurfaceMuted)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)

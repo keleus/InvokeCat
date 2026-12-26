@@ -288,7 +288,7 @@ struct SettingsView: View {
                     .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(p.onSurface)
                 Text(selectedTab.subtitle)
-                    .font(.system(size: 11.5))
+                    .font(MD3Typography.supporting)
                     .foregroundStyle(p.onSurfaceMuted)
             }
             .padding(.horizontal, 24)
@@ -377,7 +377,7 @@ struct SettingsView: View {
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(p.onSurface)
                         Text("用于鼠标划词、剪切板自动粘贴与清洁模式锁键盘。使用本机固定签名后，更新应用无需重复授权。")
-                            .font(.system(size: 11))
+                            .font(MD3Typography.caption)
                             .foregroundStyle(p.onSurfaceMuted)
                     }
 
@@ -477,7 +477,7 @@ struct SettingsView: View {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text("正在查询 GitHub 最新 Release…")
-                        .font(.system(size: 11.5))
+                        .font(MD3Typography.supporting)
                         .foregroundStyle(p.onSurfaceVariant)
                 }
             case let .upToDate(version, checkedAt):
@@ -487,7 +487,7 @@ struct SettingsView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(p.success)
                     Text("当前已是最新版本（\(version)），检查于 \(Self.syncDateFormatter.string(from: checkedAt))")
-                        .font(.system(size: 11.5))
+                        .font(MD3Typography.supporting)
                         .foregroundStyle(p.onSurfaceVariant)
                 }
             case let .available(release, asset):
@@ -510,7 +510,7 @@ struct SettingsView: View {
 
                     if let notes = release.body?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
                         Text(notes)
-                            .font(.system(size: 11))
+                            .font(MD3Typography.caption)
                             .foregroundStyle(p.onSurfaceVariant)
                             .lineLimit(6)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -541,7 +541,7 @@ struct SettingsView: View {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text(message)
-                        .font(.system(size: 11.5))
+                        .font(MD3Typography.supporting)
                         .foregroundStyle(p.onSurfaceVariant)
                 }
             case let .failed(message):
@@ -551,7 +551,7 @@ struct SettingsView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(p.warning)
                     Text(message)
-                        .font(.system(size: 11.5))
+                        .font(MD3Typography.supporting)
                         .foregroundStyle(p.onSurfaceVariant)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -593,10 +593,10 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(MD3Typography.rowTitle)
                     .foregroundStyle(p.onSurface)
                 Text(subtitle)
-                    .font(.system(size: 11))
+                    .font(MD3Typography.caption)
                     .foregroundStyle(p.onSurfaceMuted)
             }
 
@@ -615,16 +615,16 @@ struct SettingsView: View {
 
             if ssids.isEmpty {
                 Text(emptyHint)
-                    .font(.system(size: 11))
+                    .font(MD3Typography.caption)
                     .foregroundStyle(p.onSurfaceMuted)
             } else {
                 ForEach(ssids, id: \.self) { ssid in
                     HStack(spacing: 8) {
                         Image(systemName: "wifi")
-                            .font(.system(size: 11))
+                            .font(MD3Typography.caption)
                             .foregroundStyle(p.primary)
                         Text(ssid)
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(MD3Typography.rowTitle)
                             .foregroundStyle(p.onSurface)
                         Spacer()
                         Button {
@@ -703,10 +703,10 @@ struct SettingsView: View {
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("当前 Wi-Fi：\(wifiSpeaker.currentSSID ?? (store.data.resolvedWifiSpeakerMuteEnabled ? "未获取到" : "未启用自动静音"))")
-                                .font(.system(size: 12.5, weight: .medium))
+                                .font(MD3Typography.rowTitle)
                                 .foregroundStyle(p.onSurface)
                             Text("定位权限：\(wifiSpeaker.locationAuthorized ? "已授权" : (wifiSpeaker.locationDenied ? "已拒绝（需在系统设置中开启）" : "未授权（macOS 读取 SSID 必需）")) · 系统定位服务：\(wifiSpeaker.locationServicesEnabled ? "已开启" : "已关闭")")
-                                .font(.system(size: 11))
+                                .font(MD3Typography.caption)
                                 .foregroundStyle(p.onSurfaceMuted)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -723,7 +723,7 @@ struct SettingsView: View {
 
                     HStack {
                         Text("受控输出设备（可多选，默认仅内建扬声器）")
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(MD3Typography.rowTitle)
                             .foregroundStyle(p.onSurface)
                         Spacer()
                         Button("恢复默认（仅内建）") {
@@ -853,7 +853,7 @@ struct SettingsView: View {
 
                     if !wifiSpeaker.lastActionDescription.isEmpty {
                         Text(wifiSpeaker.lastActionDescription)
-                            .font(.system(size: 11))
+                            .font(MD3Typography.caption)
                             .foregroundStyle(p.success)
                     }
                 }
@@ -999,7 +999,7 @@ struct SettingsView: View {
                 if sortedRules.isEmpty {
                     MD3Divider()
                     Text("暂无单独规则。也可以在顶部菜单栏点击 InvokeCat 图标，直接为当前前台应用一键指定输入法。")
-                        .font(.system(size: 11.5))
+                        .font(MD3Typography.supporting)
                         .foregroundStyle(p.onSurfaceMuted)
                         .padding(.vertical, 4)
                 } else {
@@ -1022,7 +1022,7 @@ struct SettingsView: View {
 
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(InputSourceManager.appName(for: bundleID))
-                                        .font(.system(size: 12.5, weight: .medium))
+                                        .font(MD3Typography.rowTitle)
                                         .foregroundStyle(p.onSurface)
                                         .lineLimit(1)
                                     Text(bundleID)
@@ -1048,7 +1048,7 @@ struct SettingsView: View {
                                     inputSourceManager.setRule(bundleID: bundleID, sourceID: nil, applyIfCurrent: true)
                                 } label: {
                                     Image(systemName: "trash")
-                                        .font(.system(size: 11.5))
+                                        .font(MD3Typography.supporting)
                                         .foregroundStyle(p.onSurfaceMuted)
                                         .frame(width: 26, height: 26)
                                 }
@@ -1087,7 +1087,7 @@ struct SettingsView: View {
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(p.onSurface)
                         Text("方便安心擦拭键盘与屏幕，不会误触任何按键；移动鼠标即可显示“退出清洁模式”按钮。")
-                            .font(.system(size: 11.5))
+                            .font(MD3Typography.supporting)
                             .foregroundStyle(p.onSurfaceMuted)
                     }
 
@@ -1133,10 +1133,10 @@ struct SettingsView: View {
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(isAXTrusted ? "辅助功能权限已就绪，可正常锁定键盘" : "需要辅助功能权限以锁定键盘输入")
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(MD3Typography.rowTitle)
                             .foregroundStyle(p.onSurface)
                         Text("进入清洁模式后会拦截全部键盘、快捷键与多媒体键输入；移动鼠标后点击浮现的“退出清洁模式”按钮即可恢复。")
-                            .font(.system(size: 11))
+                            .font(MD3Typography.caption)
                             .foregroundStyle(p.onSurfaceMuted)
                     }
 
@@ -1168,7 +1168,7 @@ struct SettingsView: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(p.onSurface)
                         Text("条目以密文保存于本地（0600 权限），无需每次验证即可在启动器中直接搜索；粘贴时自动隐藏并不写入剪切板历史。")
-                            .font(.system(size: 11))
+                            .font(MD3Typography.caption)
                             .foregroundStyle(p.onSurfaceMuted)
                     }
                     Spacer()
@@ -1227,7 +1227,7 @@ struct SettingsView: View {
             MD3SettingsCard(title: "已加密保存（\(snippetStore.items.count) 条）", p: p) {
                 if snippetStore.items.isEmpty {
                     Text("暂无条目。添加后可直接在启动器搜索标题或标签回车输入，或通过菜单栏 / 启动器列表进入管理。")
-                        .font(.system(size: 11.5))
+                        .font(MD3Typography.supporting)
                         .foregroundStyle(p.onSurfaceMuted)
                         .padding(.vertical, 4)
                 } else {
@@ -1390,7 +1390,7 @@ struct SettingsView: View {
                         }
                     } label: {
                         Image(systemName: revealed ? "eye.slash" : "eye")
-                            .font(.system(size: 11.5))
+                            .font(MD3Typography.supporting)
                             .foregroundStyle(p.onSurfaceVariant)
                             .frame(width: 24, height: 24)
                     }
@@ -1402,7 +1402,7 @@ struct SettingsView: View {
                     startEditingSettingsSnippet(item)
                 } label: {
                     Image(systemName: "pencil")
-                        .font(.system(size: 11.5))
+                        .font(MD3Typography.supporting)
                         .foregroundStyle(p.onSurfaceVariant)
                         .frame(width: 24, height: 24)
                 }
@@ -1413,7 +1413,7 @@ struct SettingsView: View {
                     ClipboardManager.shared.copyConcealedText(item.content, autoClearAfter: 15)
                 } label: {
                     Image(systemName: "doc.on.doc")
-                        .font(.system(size: 11.5))
+                        .font(MD3Typography.supporting)
                         .foregroundStyle(p.onSurfaceVariant)
                         .frame(width: 24, height: 24)
                 }
@@ -1424,7 +1424,7 @@ struct SettingsView: View {
                     snippetStore.togglePin(item)
                 } label: {
                     Image(systemName: item.isPinned ? "pin.slash" : "pin")
-                        .font(.system(size: 11.5))
+                        .font(MD3Typography.supporting)
                         .foregroundStyle(item.isPinned ? p.primary : p.onSurfaceVariant)
                         .frame(width: 24, height: 24)
                 }
@@ -1438,7 +1438,7 @@ struct SettingsView: View {
                     snippetStore.delete(item)
                 } label: {
                     Image(systemName: "trash")
-                        .font(.system(size: 11.5))
+                        .font(MD3Typography.supporting)
                         .foregroundStyle(p.onSurfaceMuted)
                         .frame(width: 24, height: 24)
                 }
@@ -1624,7 +1624,7 @@ struct SettingsView: View {
                             VStack(alignment: .leading, spacing: 1.5) {
                                 HStack(spacing: 6) {
                                     Text(ch.name)
-                                        .font(.system(size: 12.5, weight: .medium))
+                                        .font(MD3Typography.rowTitle)
                                         .foregroundStyle(ch.isEnabled ? p.onSurface : p.onSurfaceMuted)
 
                                     if ch.id == primaryEnabledID {
@@ -1739,10 +1739,10 @@ struct SettingsView: View {
                             .foregroundStyle(p.primary)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("暂未添加大模型翻译渠道")
-                                .font(.system(size: 12.5, weight: .medium))
+                                .font(MD3Typography.rowTitle)
                                 .foregroundStyle(p.onSurface)
                             Text("默认不启用大模型；添加并开启后将长期保留，支持 OpenAI / DeepSeek / Ollama / 自建网关等，API Key 可为空。")
-                                .font(.system(size: 11))
+                                .font(MD3Typography.caption)
                                 .foregroundStyle(p.onSurfaceMuted)
                         }
                     }
@@ -1837,7 +1837,7 @@ struct SettingsView: View {
                     deleteLLMChannel(id: channel.id)
                 } label: {
                     Image(systemName: "trash")
-                        .font(.system(size: 11.5))
+                        .font(MD3Typography.supporting)
                         .foregroundStyle(p.onSurfaceMuted)
                         .frame(width: 24, height: 24)
                 }
@@ -1881,7 +1881,7 @@ struct SettingsView: View {
                     }
                     md3LabeledInput("System Prompt", p: p) {
                         TextEditor(text: channelBinding(for: channel.id, keyPath: \.systemPrompt))
-                            .font(.system(size: 11.5))
+                            .font(MD3Typography.supporting)
                             .scrollContentBackground(.hidden)
                             .frame(height: 54)
                             .padding(8)
@@ -1897,7 +1897,7 @@ struct SettingsView: View {
 
                         if let status = channelTestResults[channel.id] {
                             Text(status)
-                                .font(.system(size: 11))
+                                .font(MD3Typography.caption)
                                 .foregroundStyle(status.hasPrefix("✓") ? p.success : p.error)
                                 .lineLimit(2)
                         }
@@ -2059,17 +2059,17 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         if let syncedAt = cloudSync.lastSyncedAt {
                             Text("上次同步：\(Self.syncDateFormatter.string(from: syncedAt))")
-                                .font(.system(size: 12, weight: .medium))
+                                .font(MD3Typography.control)
                                 .foregroundStyle(p.onSurface)
                         } else {
                             Text(cloudSync.isEnabled ? "尚未完成首次同步" : "开启后将自动监听目录变更并在本地修改时增量同步")
-                                .font(.system(size: 12, weight: .medium))
+                                .font(MD3Typography.control)
                                 .foregroundStyle(p.onSurfaceVariant)
                         }
 
                         if !cloudSync.lastSummary.isEmpty {
                             Text(cloudSync.lastSummary)
-                                .font(.system(size: 11))
+                                .font(MD3Typography.caption)
                                 .foregroundStyle(p.onSurfaceMuted)
                         }
                     }
@@ -2097,7 +2097,7 @@ struct SettingsView: View {
                             .foregroundStyle(p.error)
                             .padding(.top, 1)
                         Text(message)
-                            .font(.system(size: 11.5))
+                            .font(MD3Typography.supporting)
                             .foregroundStyle(p.error)
                             .textSelection(.enabled)
                     }
@@ -2155,7 +2155,7 @@ struct SettingsView: View {
 
                         if !cloudSync.isICloudDriveAvailable {
                             Text("未检测到 iCloud Drive")
-                                .font(.system(size: 11))
+                                .font(MD3Typography.caption)
                                 .foregroundStyle(p.warning)
                         }
                     }
@@ -2163,15 +2163,15 @@ struct SettingsView: View {
                     if cloudSync.hasExistingRemoteVault {
                         HStack(spacing: 6) {
                             Image(systemName: "checkmark.seal.fill")
-                                .font(.system(size: 11.5))
+                                .font(MD3Typography.supporting)
                                 .foregroundStyle(p.primary)
                             Text("检测到该目录中已存在加密云端数据（invokecat-sync.vault）。在新 Mac 上请输入相同的同步主密码解锁并自动合并。")
-                                .font(.system(size: 11))
+                                .font(MD3Typography.caption)
                                 .foregroundStyle(p.onSurfaceVariant)
                         }
                     } else if cloudSync.currentFolderURL != nil {
                         Text("同步文件将以密文形式保存为目录中的 invokecat-sync.vault（支持自动拉取 iCloud 占位文件并合并多端冲突副本）。")
-                            .font(.system(size: 11))
+                            .font(MD3Typography.caption)
                             .foregroundStyle(p.onSurfaceMuted)
                     }
                 }
@@ -2190,7 +2190,7 @@ struct SettingsView: View {
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(p.onSurface)
                             Text("云端文件使用 PBKDF2-HMAC-SHA256（200,000 轮）+ AES-256-GCM 整包加密。网盘仅能看到密文，忘记主密码将无法恢复云端数据。")
-                                .font(.system(size: 11))
+                                .font(MD3Typography.caption)
                                 .foregroundStyle(p.onSurfaceMuted)
                         }
                         Spacer()
@@ -2357,7 +2357,7 @@ struct SettingsView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(p.onSurface)
                 Text(detail)
-                    .font(.system(size: 11))
+                    .font(MD3Typography.caption)
                     .foregroundStyle(p.onSurfaceMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -2425,7 +2425,7 @@ struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(info.name)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(MD3Typography.rowTitle)
                     .foregroundStyle(p.onSurface)
                 Text(bundleID)
                     .font(.system(size: 10.5, design: .monospaced))
@@ -2597,11 +2597,11 @@ private struct MD3SettingsRow<Control: View>: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(MD3Typography.rowTitle)
                     .foregroundStyle(p.onSurface)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(.system(size: 11))
+                        .font(MD3Typography.caption)
                         .foregroundStyle(p.onSurfaceMuted)
                 }
             }

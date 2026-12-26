@@ -316,7 +316,7 @@ private struct LauncherSearchResultsView: View {
 
                     if let inlineSub = rowInlineSubtitle(for: item), !inlineSub.isEmpty {
                         Text(inlineSub)
-                            .font(.system(size: 11.5))
+                            .font(MD3Typography.supporting)
                             .foregroundStyle(isSelected ? p.onSecondaryContainer.opacity(0.72) : p.onSurfaceMuted)
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -331,10 +331,7 @@ private struct LauncherSearchResultsView: View {
             }
             .padding(.horizontal, 12)
             .frame(height: 38)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(isSelected ? p.secondaryContainer : Color.clear)
-            )
+            .modifier(MD3RowBackground(p: p, isSelected: isSelected, radius: 14))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -356,7 +353,7 @@ private struct LauncherSearchResultsView: View {
             ZStack {
                 Circle().fill(bg)
                 Image(systemName: "clock")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(MD3Typography.control)
                     .foregroundStyle(fg)
             }
         case .textTransform(let candidate, _):
@@ -370,7 +367,7 @@ private struct LauncherSearchResultsView: View {
             ZStack {
                 Circle().fill(bg)
                 Image(systemName: "doc.on.clipboard")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(MD3Typography.control)
                     .foregroundStyle(fg)
             }
         case .openSnippets, .snippet:
@@ -384,14 +381,14 @@ private struct LauncherSearchResultsView: View {
             ZStack {
                 Circle().fill(bg)
                 Image(systemName: "sparkles")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(MD3Typography.control)
                     .foregroundStyle(fg)
             }
         case .openSettings:
             ZStack {
                 Circle().fill(bg)
                 Image(systemName: "gearshape")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(MD3Typography.control)
                     .foregroundStyle(fg)
             }
         case .app(let entry):
@@ -506,7 +503,7 @@ private struct LauncherSnippetsSplitView: View {
                             .font(.system(size: 22))
                             .foregroundStyle(p.onSurfaceMuted)
                         Text(viewModel.query.isEmpty ? "暂无加密条目" : "无匹配项")
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(MD3Typography.rowTitle)
                             .foregroundStyle(p.onSurfaceVariant)
                         if viewModel.query.isEmpty {
                             Button("添加银行卡 / API Key") {
@@ -564,7 +561,7 @@ private struct LauncherSnippetsSplitView: View {
                             .foregroundStyle(p.primary)
                     }
                     Text(item.displayTitle)
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(MD3Typography.rowTitle)
                         .foregroundStyle(isSelected ? p.onSecondaryContainer : p.onSurface)
                         .lineLimit(1)
                     Spacer(minLength: 4)
@@ -589,10 +586,7 @@ private struct LauncherSnippetsSplitView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(isSelected ? p.secondaryContainer : Color.clear)
-            )
+            .modifier(MD3RowBackground(p: p, isSelected: isSelected, radius: 12))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -752,7 +746,7 @@ private struct LauncherSnippetsSplitView: View {
                         viewModel.startEditingSnippet(item)
                     } label: {
                         Image(systemName: "pencil")
-                            .font(.system(size: 11.5))
+                            .font(MD3Typography.supporting)
                             .foregroundStyle(p.onSurfaceVariant)
                             .frame(width: 24, height: 24)
                     }
@@ -763,7 +757,7 @@ private struct LauncherSnippetsSplitView: View {
                         SnippetStore.shared.togglePin(item)
                     } label: {
                         Image(systemName: item.isPinned ? "pin.slash" : "pin")
-                            .font(.system(size: 11.5))
+                            .font(MD3Typography.supporting)
                             .foregroundStyle(item.isPinned ? p.primary : p.onSurfaceVariant)
                             .frame(width: 24, height: 24)
                     }
@@ -774,7 +768,7 @@ private struct LauncherSnippetsSplitView: View {
                         SnippetStore.shared.delete(item)
                     } label: {
                         Image(systemName: "trash")
-                            .font(.system(size: 11.5))
+                            .font(MD3Typography.supporting)
                             .foregroundStyle(p.onSurfaceVariant)
                             .frame(width: 24, height: 24)
                     }
@@ -853,10 +847,7 @@ private struct LauncherChineseNumeralView: View {
                                 }
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 12)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .fill(isSelected ? p.secondaryContainer : p.surfaceContainerLow)
-                                )
+                                .modifier(MD3RowBackground(p: p, isSelected: isSelected, radius: 16, idle: p.surfaceContainerLow))
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -960,16 +951,13 @@ private struct LauncherTimeConverterView: View {
                                                 Spacer(minLength: 8)
 
                                                 Text(detail)
-                                                    .font(.system(size: 11))
+                                                    .font(MD3Typography.caption)
                                                     .foregroundStyle(isSelected ? p.onSecondaryContainer.opacity(0.75) : p.onSurfaceMuted)
                                                     .lineLimit(1)
                                             }
                                             .padding(.horizontal, 14)
                                             .padding(.vertical, 9)
-                                            .background(
-                                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                                    .fill(isSelected ? p.secondaryContainer : p.surfaceContainerLow)
-                                            )
+                                            .modifier(MD3RowBackground(p: p, isSelected: isSelected, radius: 14, idle: p.surfaceContainerLow))
                                             .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
@@ -1219,7 +1207,7 @@ private struct LauncherClipboardSplitView: View {
                                 .foregroundStyle(p.primary)
                         }
                         Text(item.previewTitle)
-                            .font(.system(size: 12, weight: .medium))
+                            .font(MD3Typography.control)
                             .foregroundStyle(isSelected ? p.onSecondaryContainer : p.onSurface)
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -1231,7 +1219,7 @@ private struct LauncherClipboardSplitView: View {
                         }
                         Text(LauncherDateFormatters.relativeTimeString(from: item.createdAt))
                     }
-                    .font(.system(size: 10))
+                    .font(MD3Typography.caption)
                     .foregroundStyle(isSelected ? p.onSecondaryContainer.opacity(0.72) : p.onSurfaceMuted)
                     .lineLimit(1)
                 }
@@ -1240,10 +1228,7 @@ private struct LauncherClipboardSplitView: View {
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(isSelected ? p.secondaryContainer : Color.clear)
-            )
+            .modifier(MD3RowBackground(p: p, isSelected: isSelected, radius: 12))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1405,7 +1390,7 @@ private struct LauncherClipboardPreviewPane: View {
                                             .frame(width: 22, height: 22)
                                         VStack(alignment: .leading, spacing: 1) {
                                             Text(URL(fileURLWithPath: path).lastPathComponent)
-                                                .font(.system(size: 12.5, weight: .medium))
+                                                .font(MD3Typography.rowTitle)
                                                 .foregroundStyle(p.onSurface)
                                             Text(path)
                                                 .font(.system(size: 10.5))
@@ -1454,7 +1439,7 @@ private struct LauncherClipboardPreviewPane: View {
                             viewModel.addClipboardItemToSnippets(item)
                         } label: {
                             Image(systemName: isSavedToSnippets ? "bookmark.fill" : "bookmark")
-                                .font(.system(size: 11.5))
+                                .font(MD3Typography.supporting)
                                 .foregroundStyle(isSavedToSnippets ? p.primary : p.onSurfaceVariant)
                                 .frame(width: 24, height: 24)
                         }
@@ -1470,7 +1455,7 @@ private struct LauncherClipboardPreviewPane: View {
                         ClipboardManager.shared.togglePin(item)
                     } label: {
                         Image(systemName: item.isPinned ? "pin.slash" : "pin")
-                            .font(.system(size: 11.5))
+                            .font(MD3Typography.supporting)
                             .foregroundStyle(item.isPinned ? p.primary : p.onSurfaceVariant)
                             .frame(width: 24, height: 24)
                     }
@@ -1481,7 +1466,7 @@ private struct LauncherClipboardPreviewPane: View {
                         ClipboardManager.shared.delete(item)
                     } label: {
                         Image(systemName: "trash")
-                            .font(.system(size: 11.5))
+                            .font(MD3Typography.supporting)
                             .foregroundStyle(p.onSurfaceVariant)
                             .frame(width: 24, height: 24)
                     }
@@ -1708,7 +1693,7 @@ private struct LauncherClipboardSecretPromptOverlay: View {
                         viewModel.secretPromptRevealContent.toggle()
                     } label: {
                         Image(systemName: viewModel.secretPromptRevealContent ? "eye.slash" : "eye")
-                            .font(.system(size: 11.5))
+                            .font(MD3Typography.supporting)
                             .foregroundStyle(p.primary)
                             .frame(width: 24, height: 24)
                             .background(p.surfaceContainer, in: Circle())
@@ -1886,7 +1871,7 @@ private struct LauncherToastPill: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(iconColor)
             Text(toast.message)
-                .font(.system(size: 12, weight: .medium))
+                .font(MD3Typography.control)
                 .foregroundStyle(p.onSurface)
         }
         .padding(.horizontal, 14)

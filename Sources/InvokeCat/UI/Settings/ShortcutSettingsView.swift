@@ -13,12 +13,12 @@ struct ShortcutSettingsView: View {
     @State private var query = ""
     @State private var warning: String?
 
-    var body: some View {
-        let configured = store.data.configuredShortcuts
-        let apps = Dictionary(appSearch.apps.map { ($0.bundleID, $0) }, uniquingKeysWith: { first, _ in first })
-        let rows = filteredRows(configured, apps: apps)
-        let conflicts = Dictionary(grouping: configured, by: \.combo).filter { $0.value.count > 1 }
+    @State private var catalog = ShortcutCatalog(configured: [], applications: [])
+    @State private var sections: [ShortcutCatalog.Section] = []
+    @State private var apps: [String: AppEntry] = [:]
+    @State private var showAvailable = true
 
+    var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
@@ -39,80 +39,120 @@ struct ShortcutSettingsView: View {
             .simultaneousGesture(TapGesture().onEnded { recorder.stop() })
 
             if let warning {
-                Text(warning).font(.system(size: 11.5)).foregroundStyle(p.warning)
+                Text(warning).font(MD3Typography.supporting).foregroundStyle(p.warning)
             } else {
                 Text(recorder.action == nil
                      ? "应用快捷键可启动或聚焦窗口，再按一次隐藏前台应用。"
                      : "按下带修饰键的组合键，按 Esc 取消录制。")
-                    .font(.system(size: 11.5))
+                    .font(MD3Typography.supporting)
                     .foregroundStyle(p.onSurfaceMuted)
             }
 
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(rows) { shortcut in
-                        row(shortcut, apps: apps, conflict: conflicts[shortcut.combo] != nil)
-                            .overlay(alignment: .top) {
-                                if shortcut.id != rows.first?.id {
-                                    MD3Divider().padding(.horizontal, 12)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        Color.clear.frame(height: 1).id("top")
+                        ForEach(sections) { section in
+                            sectionHeader(section)
+                            if section.id != .available || showAvailable || !query.isEmpty {
+                                ForEach(section.shortcuts) { shortcut in
+                                    row(shortcut, conflict: shortcut.combo.map(catalog.conflicts.contains) ?? false)
+                                        .overlay(alignment: .top) {
+                                            if shortcut.id != section.shortcuts.first?.id {
+                                                MD3Divider().padding(.horizontal, 12)
+                                            }
+                                        }
                                 }
                             }
+                        }
+                    }
+                    .background(p.surfaceContainerLowest, in: RoundedRectangle(cornerRadius: 14))
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(p.outlineVariant) }
+                }
+                .overlay {
+                    if sections.isEmpty {
+                        ContentUnavailableView("未找到匹配的操作或应用", systemImage: "magnifyingglass")
                     }
                 }
-                .background(p.surfaceContainerLowest, in: RoundedRectangle(cornerRadius: 14))
-                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(p.outlineVariant) }
-            }
-            .id(query)
-            .overlay {
-                if rows.isEmpty {
-                    ContentUnavailableView("未找到匹配的操作或应用", systemImage: "magnifyingglass")
+                .onChange(of: query) { _, value in
+                    recorder.stop()
+                    warning = nil
+                    sections = catalog.sections(matching: value)
+                    proxy.scrollTo("top", anchor: .top)
                 }
             }
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 16)
         .onAppear { appSearch.refreshIfNeeded() }
-        .onChange(of: query) { _, _ in warning = nil }
+        .onReceive(appSearch.$apps) { entries in
+            apps = Dictionary(entries.map { ($0.bundleID, $0) }, uniquingKeysWith: { first, _ in first })
+            rebuildCatalog(entries)
+        }
+        .onChange(of: store.data.configuredShortcuts) { _, _ in rebuildCatalog(appSearch.apps) }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
             recorder.stop()
         }
         .onDisappear { recorder.stop() }
     }
 
-    private func filteredRows(_ configured: [GlobalShortcut], apps: [String: AppEntry]) -> [GlobalShortcut] {
-        var rows = configured
-        var seen = Set(configured.map(\.id))
-        for app in appSearch.apps {
-            let id = GlobalShortcut.Action.application(app.bundleID)
-            guard !app.bundleID.isEmpty, app.bundleID != Bundle.main.bundleIdentifier,
-                  seen.insert(id).inserted else { continue }
-            rows.append(GlobalShortcut(id: id, title: app.displayName))
+    private func rebuildCatalog(_ entries: [AppEntry]) {
+        let applications = entries.compactMap { app -> ShortcutCatalog.Application? in
+            guard app.bundleID != Bundle.main.bundleIdentifier else { return nil }
+            return .init(bundleID: app.bundleID, title: app.displayName,
+                         aliases: [app.name, app.pinyinInitials, app.pinyinFull])
         }
-
-        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "剪贴板", with: "剪切板")
-        guard !search.isEmpty else { return rows }
-        return rows.filter { shortcut in
-            if shortcut.title.localizedCaseInsensitiveContains(search)
-                || shortcut.combo?.displayString.localizedCaseInsensitiveContains(search) == true { return true }
-            guard case .application(let bundleID) = shortcut.id else { return false }
-            let app = apps[bundleID]
-            return [bundleID, "窗口呼出与聚焦", app?.name, app?.displayName, app?.pinyinInitials, app?.pinyinFull]
-                .compactMap { $0 }.contains { $0.localizedCaseInsensitiveContains(search) }
-        }
+        let updated = ShortcutCatalog(configured: store.data.configuredShortcuts, applications: applications)
+        catalog = updated
+        sections = updated.sections(matching: query)
     }
 
-    private func row(_ shortcut: GlobalShortcut, apps: [String: AppEntry], conflict: Bool) -> some View {
+    private func sectionHeader(_ section: ShortcutCatalog.Section) -> some View {
+        let title: String = switch section.id {
+        case .system: "系统功能"
+        case .assigned: "已绑定应用"
+        case .available: "其他应用"
+        }
+        let collapsible = section.id == .available && query.isEmpty
+        return HStack(spacing: 6) {
+            if collapsible {
+                Button {
+                    recorder.stop()
+                    showAvailable.toggle()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: showAvailable ? "chevron.down" : "chevron.right")
+                            .frame(width: 12)
+                        Text(title)
+                    }
+                }
+                .buttonStyle(.plain)
+                .help(showAvailable ? "收起其他应用" : "展开其他应用")
+            } else {
+                Text(title)
+            }
+            Text("\(section.shortcuts.count)").foregroundStyle(p.onSurfaceMuted)
+            Spacer()
+        }
+        .font(.system(size: 11.5, weight: .semibold))
+        .foregroundStyle(p.onSurfaceVariant)
+        .padding(.horizontal, 14)
+        .frame(height: 30)
+        .background(p.surfaceContainerLow)
+    }
+
+    private func row(_ shortcut: GlobalShortcut, conflict: Bool) -> some View {
         let recording = recorder.action == shortcut.id
         return HStack(spacing: 10) {
-            icon(shortcut.id, apps: apps)
+            icon(shortcut.id)
                 .font(.system(size: 16))
                 .foregroundStyle(p.primary)
                 .frame(width: 26, height: 26)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(shortcut.title)
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(MD3Typography.rowTitle)
                     .foregroundStyle(p.onSurface)
                     .lineLimit(1)
                 if conflict {
@@ -126,11 +166,9 @@ struct ShortcutSettingsView: View {
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(p.primary)
-                } else if case .application(let bundleID) = shortcut.id {
-                    Text("窗口呼出与聚焦").foregroundStyle(p.onSurfaceMuted).help(bundleID)
                 }
             }
-            .font(.system(size: 11))
+            .font(MD3Typography.caption)
 
             Spacer(minLength: 0)
             HotKeyRecorderButton(combo: shortcut.combo, isRecording: recording) {
@@ -168,20 +206,21 @@ struct ShortcutSettingsView: View {
             .frame(width: 18)
         }
         .padding(.horizontal, 12)
-        .frame(minHeight: 52)
+        .frame(minHeight: shortcut.id == .selection || conflict ? 52 : 44)
+        .modifier(MD3RowBackground(p: p, isSelected: recording, radius: 8))
     }
 
     @ViewBuilder
-    private func icon(_ action: GlobalShortcut.Action, apps: [String: AppEntry]) -> some View {
+    private func icon(_ action: GlobalShortcut.Action) -> some View {
         switch action {
         case .launcher: Image(systemName: "magnifyingglass")
         case .clipboard: Image(systemName: "clipboard")
         case .selection: Image(systemName: "cursorarrow.click.2")
         case .application(let bundleID):
             if let entry = apps[bundleID] {
-                Image(nsImage: appSearch.icon(for: entry)).resizable().scaledToFit()
+                Image(nsImage: appSearch.icon(for: entry)).resizable().scaledToFit().help(bundleID)
             } else {
-                Image(systemName: "app.dashed")
+                Image(systemName: "app.dashed").help(bundleID)
             }
         }
     }

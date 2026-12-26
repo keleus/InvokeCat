@@ -51,6 +51,7 @@ struct HotKeyRecorderButton: View {
     let combo: HotKeyCombo?
     let isRecording: Bool
     let action: () -> Void
+    @State private var hovered = false
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -61,11 +62,12 @@ struct HotKeyRecorderButton: View {
                 .foregroundStyle(isRecording ? p.onPrimaryContainer : combo == nil ? p.onSurfaceMuted : p.onSurface)
                 .frame(minWidth: 96, minHeight: 28)
                 .padding(.horizontal, 8)
-                .background(isRecording ? p.primaryContainer : p.surfaceContainerLow, in: RoundedRectangle(cornerRadius: 8))
+                .background(isRecording ? p.primaryContainer : (hovered ? p.surfaceContainerHigh : p.surfaceContainerLow), in: RoundedRectangle(cornerRadius: 8))
                 .overlay {
                     RoundedRectangle(cornerRadius: 8).strokeBorder(isRecording ? p.primary : p.outlineVariant)
                 }
         }
         .buttonStyle(.plain)
+        .onHover { hovered = $0 }
     }
 }
