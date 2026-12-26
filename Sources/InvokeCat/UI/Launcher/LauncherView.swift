@@ -1153,7 +1153,9 @@ private struct LauncherClipboardSplitView: View {
 
     var body: some View {
         Group {
-            if viewModel.filteredClipboardItems.isEmpty {
+            if viewModel.isFilteringClipboard {
+                ProgressView().controlSize(.small)
+            } else if viewModel.filteredClipboardItems.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "doc.on.clipboard")
                         .font(.system(size: 24, weight: .regular))
@@ -1181,7 +1183,8 @@ private struct LauncherClipboardSplitView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 2) {
-                    ForEach(Array(viewModel.filteredClipboardItems.enumerated()), id: \.element.id) { idx, item in
+                    let items = viewModel.filteredClipboardItems
+                    ForEach(items.indices.lazy.map { (index: $0, item: items[$0]) }, id: \.item.id) { idx, item in
                         clipboardRow(item: item, index: idx, isSelected: idx == viewModel.selectedIndex)
                             .id(item.id)
                     }
@@ -1291,6 +1294,78 @@ private struct LauncherClipboardSplitView: View {
     }
 }
 
+private actor ClipboardDecodeCache {
+    static let shared = ClipboardDecodeCache()
+    private final class Entry {
+        let results: [TextTransformCandidate]
+        init(_ results: [TextTransformCandidate]) { self.results = results }
+    }
+    private let cache = NSCache<NSString, Entry>()
+
+    init() {
+        cache.countLimit = 32
+        cache.totalCostLimit = 4 * 1024 * 1024
+    }
+
+    func decode(_ text: String, hash: String) -> [TextTransformCandidate] {
+        if Task.isCancelled { return [] }
+        if let entry = cache.object(forKey: hash as NSString) {
+            return entry.results
+        }
+        let result = TextTransformCodec.autoDetectDecodes(text)
+        if !Task.isCancelled {
+            let cost = result.reduce(0) { $0 + $1.output.utf8.count }
+            cache.setObject(Entry(result), forKey: hash as NSString, cost: cost)
+        }
+        return result
+    }
+}
+
+private struct ClipboardTextPreview: View {
+    let text: String
+    let hash: String
+    let p: MD3Palette
+    @State private var decodes: [TextTransformCandidate] = []
+    @State private var expanded = false
+
+    var body: some View {
+        let limit = 4096
+        let truncated = !expanded && text.utf8.count > limit && text.prefix(limit + 1).count > limit
+        VStack(alignment: .leading, spacing: 12) {
+            Text(truncated ? String(text.prefix(limit)) : text)
+                .font(.system(size: 12.5))
+                .foregroundStyle(p.onSurface)
+                .lineSpacing(2)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if truncated {
+                Button("展开全文") { expanded = true }
+                    .buttonStyle(MD3TonalButtonStyle())
+            }
+            ForEach(decodes) { decoded in
+                VStack(alignment: .leading, spacing: 4) {
+                    MD3ChipBadge(text: decoded.badge, highlighted: true)
+                    Text(expanded ? decoded.output : String(decoded.output.prefix(limit)))
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(p.onSurface)
+                        .textSelection(.enabled)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(p.surfaceContainerLow, in: RoundedRectangle(cornerRadius: 12))
+                    if !expanded && decoded.output.prefix(limit + 1).count > limit {
+                        Button("展开完整结果") { expanded = true }
+                            .buttonStyle(MD3TonalButtonStyle())
+                    }
+                }
+            }
+        }
+        .task(id: hash) {
+            let result = await ClipboardDecodeCache.shared.decode(text, hash: hash)
+            if !Task.isCancelled { decodes = result }
+        }
+    }
+}
+
 private struct LauncherClipboardPreviewPane: View {
     @ObservedObject var viewModel: LauncherViewModel
     let p: MD3Palette
@@ -1302,30 +1377,8 @@ private struct LauncherClipboardPreviewPane: View {
                     VStack(alignment: .leading, spacing: 12) {
                         switch item.kind {
                         case .text:
-                            let text = item.text ?? ""
-                            Text(text)
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(p.onSurface)
-                                .lineSpacing(2)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-
-                            let autoDecodes = TextTransformCodec.autoDetectDecodes(text)
-                            ForEach(autoDecodes) { decoded in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    MD3ChipBadge(text: decoded.badge, highlighted: true)
-                                    Text(decoded.output)
-                                        .font(.system(size: 11.5, design: .monospaced))
-                                        .foregroundStyle(p.onSurface)
-                                        .textSelection(.enabled)
-                                        .padding(10)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(
-                                            p.surfaceContainerLow,
-                                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        )
-                                }
-                            }
+                            ClipboardTextPreview(text: item.text ?? "", hash: item.contentHash, p: p)
+                                .id(item.contentHash)
 
                         case .image:
                             if let img = ClipboardManager.shared.loadPreviewImage(for: item) {

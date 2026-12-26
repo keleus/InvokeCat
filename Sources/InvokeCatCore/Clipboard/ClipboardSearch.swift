@@ -183,6 +183,11 @@ public struct ClipboardSearchQuery: Equatable, Sendable {
     }
 
     public func matches(_ item: ClipboardItem, now: Date = Date(), calendar: Calendar = .current) -> Bool {
+        matches(item, now: now, calendar: calendar, index: { PinyinIndex(text: $0) })
+    }
+
+    fileprivate func matches(_ item: ClipboardItem, now: Date, calendar: Calendar,
+                             index: (String) -> PinyinIndex) -> Bool {
         // 1. Structured filters (AND)
         for filter in filters {
             let matched = Self.matchesFilter(filter, item: item, now: now, calendar: calendar)
@@ -210,7 +215,7 @@ public struct ClipboardSearchQuery: Equatable, Sendable {
                 if !didBuildPinyinIndex {
                     didBuildPinyinIndex = true
                     if PinyinEngine.containsCJK(rawContent) {
-                        cachedPinyinIndex = PinyinIndex(text: rawContent)
+                        cachedPinyinIndex = index(rawContent)
                     }
                 }
                 if let pinyinIndex = cachedPinyinIndex,
@@ -500,5 +505,40 @@ public struct ClipboardSearchQuery: Equatable, Sendable {
             return (String(text.dropFirst().dropLast()), true)
         }
         return (String(text.dropFirst()), false)
+    }
+}
+
+/// Serializes index creation off the UI thread. Only misses in literal searches need pinyin.
+public actor ClipboardSearchIndex {
+    private final class Entry {
+        let value: PinyinIndex
+        init(_ text: String) { value = PinyinIndex(text: text) }
+    }
+
+    private let indexes = NSCache<NSString, Entry>()
+
+    public init() {
+        indexes.totalCostLimit = 48 * 1024 * 1024
+        indexes.countLimit = 4096
+    }
+
+    public func filter(_ items: [ClipboardItem], query: ClipboardSearchQuery,
+                       now: Date = Date(), calendar: Calendar = .current) throws -> [ClipboardItem] {
+        try Task.checkCancellation()
+        guard !query.isEmpty else { return items }
+        var results: [ClipboardItem] = []
+        for item in items {
+            try Task.checkCancellation()
+            let matched = query.matches(item, now: now, calendar: calendar) { text in
+                let key = item.contentHash as NSString
+                if let cached = indexes.object(forKey: key) { return cached.value }
+                let entry = Entry(text)
+                // Estimate storage for characters, readings and their UTF-8 bytes.
+                indexes.setObject(entry, forKey: key, cost: entry.value.units.count * 192)
+                return entry.value
+            }
+            if matched { results.append(item) }
+        }
+        return results
     }
 }

@@ -64,12 +64,6 @@ final class ClipboardManager: ObservableObject {
         lastChangeCount = NSPasteboard.general.changeCount
     }
 
-    func search(query: String) -> [ClipboardItem] {
-        let sorted = sortedItems()
-        let parsed = ClipboardSearchQuery.parse(query)
-        return parsed.filter(sorted)
-    }
-
     func distinctSourceApps() -> [(name: String, bundleID: String?, count: Int)] {
         var stats: [String: (name: String, bundleID: String?, count: Int, latest: Date)] = [:]
         for item in items {

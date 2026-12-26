@@ -105,12 +105,14 @@ final class LauncherViewModel: ObservableObject {
     @Published var mode: LauncherMode = .search
     @Published var query: String = "" {
         didSet {
+            guard isActive else { return }
             selectedIndex = 0
             recomputeResults()
         }
     }
     @Published var searchResults: [LauncherResultItem] = []
-    @Published var filteredClipboardItems: [ClipboardItem] = []
+    @Published private(set) var isFilteringClipboard = false
+    @Published private(set) var filteredClipboardItems: [ClipboardItem] = []
     @Published var parsedClipboardQuery: ClipboardSearchQuery = ClipboardSearchQuery.parse("")
     @Published var filteredSnippets: [SnippetItem] = []
     @Published private(set) var savedSnippetsByNormalizedContent: [String: SnippetItem] = [:]
@@ -146,76 +148,76 @@ final class LauncherViewModel: ObservableObject {
 
     private var cancellables = Set<AnyCancellable>()
 
+    private var isActive = false
+    private let searchIndex = ClipboardSearchIndex()
+    private var clipboardTask: Task<Void, Never>?
+    private var pendingPaste: ((ClipboardItem) -> Void)?
+
     init() {
-        AppSearchService.shared.$apps
+        AppSearchService.shared.$apps.dropFirst()
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
-                self?.recomputeResults()
+                guard let self, self.isActive, self.mode == .search else { return }
+                self.recomputeResults()
             }
             .store(in: &cancellables)
 
-        ClipboardManager.shared.$items
+        ClipboardManager.shared.$items.dropFirst()
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
-                self?.recomputeClipboard()
+                guard let self, self.isActive, self.mode == .clipboard else { return }
+                self.recomputeClipboard()
             }
             .store(in: &cancellables)
 
-        SnippetStore.shared.$items
+        SnippetStore.shared.$items.dropFirst()
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
-                self?.recomputeSnippets()
-                if self?.mode == .search {
-                    self?.recomputeResults()
+                guard let self, self.isActive else { return }
+                switch self.mode {
+                case .clipboard: self.refreshSavedSnippetIndex()
+                case .snippets, .search: self.recomputeResults()
+                default: break
                 }
             }
             .store(in: &cancellables)
 
-        LauncherUsageStore.shared.$records
+        LauncherUsageStore.shared.$records.dropFirst()
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
-                if self?.mode == .search {
-                    self?.recomputeResults()
-                }
+                guard let self, self.isActive, self.mode == .search else { return }
+                self.recomputeResults()
             }
             .store(in: &cancellables)
-
-        recomputeResults()
-        recomputeClipboard()
-        recomputeSnippets()
     }
 
     func requestSearchFocus() {
         focusRequestID = UUID()
     }
 
+    func deactivate() {
+        isActive = false
+        cancelClipboardSearch()
+        filteredClipboardItems = []
+    }
+
     func switchMode(_ newMode: LauncherMode) {
+        cancelClipboardSearch()
         mode = newMode
-        query = ""
-        selectedIndex = 0
+        if mode != .clipboard { filteredClipboardItems = [] }
         isEditingSnippet = false
         closeClipboardActionMenu()
         cancelClipboardSecretPrompt()
         revealedSnippetIDs.removeAll()
-        recomputeResults()
-        recomputeClipboard()
-        recomputeSnippets()
+        if mode == .clipboard { refreshSavedSnippetIndex() }
+        query = "" // didSet performs the only refresh for this transition.
         requestSearchFocus()
     }
 
     func reset(mode: LauncherMode) {
-        self.mode = mode
-        self.query = ""
-        self.selectedIndex = 0
-        self.toast = nil
-        self.isEditingSnippet = false
-        closeClipboardActionMenu()
-        cancelClipboardSecretPrompt()
-        self.revealedSnippetIDs.removeAll()
-        recomputeResults()
-        recomputeClipboard()
-        recomputeSnippets()
-        requestSearchFocus()
+        isActive = true
+        toast = nil
+        switchMode(mode)
     }
 
     func recomputeResults() {
@@ -523,9 +525,48 @@ final class LauncherViewModel: ObservableObject {
         return best
     }
 
-    func recomputeClipboard() {
-        parsedClipboardQuery = ClipboardSearchQuery.parse(query)
-        filteredClipboardItems = ClipboardManager.shared.search(query: query)
+    private func cancelClipboardSearch() {
+        clipboardTask?.cancel()
+        clipboardTask = nil
+        pendingPaste = nil
+        isFilteringClipboard = false
+    }
+
+    func pasteWhenReady(_ paste: @escaping (ClipboardItem) -> Void) {
+        if isFilteringClipboard {
+            pendingPaste = paste
+        } else if let item = selectedClipboardItem {
+            paste(item)
+        }
+    }
+
+    private func recomputeClipboard() {
+        cancelClipboardSearch()
+        let parsed = ClipboardSearchQuery.parse(query)
+        parsedClipboardQuery = parsed
+        // ClipboardManager already orders history by pin status and creation date.
+        let items = ClipboardManager.shared.items
+        guard !parsed.isEmpty else {
+            applyClipboardResults(items)
+            return
+        }
+        isFilteringClipboard = true
+        filteredClipboardItems = []
+        if isClipboardActionMenuOpen { closeClipboardActionMenu() }
+        clipboardTask = Task { [weak self, searchIndex] in
+            guard let results = try? await searchIndex.filter(items, query: parsed),
+                  !Task.isCancelled, let self else { return }
+            self.clipboardTask = nil
+            self.isFilteringClipboard = false
+            self.applyClipboardResults(results)
+            let paste = self.pendingPaste
+            self.pendingPaste = nil
+            if let item = self.selectedClipboardItem { paste?(item) }
+        }
+    }
+
+    private func applyClipboardResults(_ results: [ClipboardItem]) {
+        filteredClipboardItems = results
         if mode == .clipboard && selectedIndex >= filteredClipboardItems.count {
             selectedIndex = max(0, filteredClipboardItems.count - 1)
         }
@@ -646,7 +687,6 @@ final class LauncherViewModel: ObservableObject {
     }
 
     func recomputeSnippets() {
-        refreshSavedSnippetIndex()
         filteredSnippets = SnippetStore.shared.search(query: query)
         if mode == .snippets && selectedIndex >= filteredSnippets.count {
             selectedIndex = max(0, filteredSnippets.count - 1)
@@ -876,7 +916,7 @@ final class LauncherViewModel: ObservableObject {
     }
 
     func openClipboardActionMenu() {
-        guard mode == .clipboard, !isPresentingSecretPrompt else { return }
+        guard mode == .clipboard, !isFilteringClipboard, !isPresentingSecretPrompt else { return }
         let actions = clipboardMenuActions
         guard !actions.isEmpty else {
             showToast("暂无可执行的操作", style: .info)

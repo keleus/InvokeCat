@@ -164,6 +164,7 @@ final class LauncherWindowController: NSObject, NSWindowDelegate {
             previousApp = nil
             return
         }
+        viewModel.deactivate()
         panel.orderOut(nil)
         scheduleIdleRelease()
 
@@ -594,9 +595,9 @@ final class LauncherWindowController: NSObject, NSWindowDelegate {
                         self.executeSearchItem(items[self.viewModel.selectedIndex], commandPressed: false)
                     }
                 case .clipboard:
-                    if let item = self.viewModel.selectedClipboardItem {
-                        let autoPaste = AppSettingsStore.shared.data.clipboardAutoPaste && !flags.contains(.shift)
-                        self.pasteClipboardItem(item, autoPaste: autoPaste)
+                    let autoPaste = AppSettingsStore.shared.data.clipboardAutoPaste && !flags.contains(.shift)
+                    self.viewModel.pasteWhenReady { [weak self] item in
+                        self?.pasteClipboardItem(item, autoPaste: autoPaste)
                     }
                 case .snippets:
                     if let item = self.viewModel.selectedSnippetItem {
