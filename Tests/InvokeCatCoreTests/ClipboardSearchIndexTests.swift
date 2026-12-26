@@ -19,6 +19,14 @@ final class ClipboardSearchIndexTests: XCTestCase {
         XCTAssertTrue(results.isEmpty)
     }
 
+    func testPreviewBoundsLongTextWithoutChangingContent() {
+        let text = "  第一行\r\n第二行\n" + String(repeating: "🥝", count: 10000)
+        let item = ClipboardItem(kind: .text, text: text, contentHash: "preview")
+        XCTAssertTrue(item.previewTitle.hasPrefix("第一行 ↵ 第二行 ↵ "))
+        XCTAssertEqual(item.previewTitle.count, 120)
+        XCTAssertEqual(item.text, text)
+    }
+
     func testCancelledSearchDoesNotReturnPartialResults() async throws {
         let index = ClipboardSearchIndex()
         let task = Task {

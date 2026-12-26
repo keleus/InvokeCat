@@ -1078,7 +1078,7 @@ private struct LauncherClipboardFilterBar: View {
             }
 
             if !parsed.isEmpty {
-                Text("\(viewModel.filteredClipboardItems.count) 条")
+                Text(viewModel.isFilteringClipboard ? "搜索中…" : "\(viewModel.filteredClipboardItems.count) 条")
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(p.onSurfaceMuted)
                     .fixedSize()
@@ -1141,7 +1141,7 @@ private struct LauncherClipboardSplitView: View {
 
     var body: some View {
         Group {
-            if viewModel.isFilteringClipboard {
+            if viewModel.isFilteringClipboard && viewModel.filteredClipboardItems.isEmpty {
                 ProgressView().controlSize(.small)
             } else if viewModel.filteredClipboardItems.isEmpty {
                 VStack(spacing: 8) {
@@ -1163,6 +1163,8 @@ private struct LauncherClipboardSplitView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(p.surfaceContainerLowest)
                 }
+                .disabled(viewModel.isFilteringClipboard)
+                .allowsHitTesting(!viewModel.isFilteringClipboard)
             }
         }
     }
@@ -1181,6 +1183,9 @@ private struct LauncherClipboardSplitView: View {
             }
             .scrollIndicators(.hidden)
             .scrollContentBackground(.hidden)
+            .onChange(of: viewModel.filteredClipboardItems.first?.id) { _, firstID in
+                if viewModel.selectedIndex == 0, let firstID { proxy.scrollTo(firstID, anchor: .top) }
+            }
             .onChange(of: viewModel.selectedIndex) { _, newIdx in
                 if viewModel.filteredClipboardItems.indices.contains(newIdx) {
                     withAnimation(.easeOut(duration: 0.08)) {
@@ -1279,8 +1284,7 @@ private struct LauncherClipboardSplitView: View {
     }
 }
 
-private actor ClipboardDecodeCache {
-    static let shared = ClipboardDecodeCache()
+actor ClipboardDecodeCache {
     private final class Entry {
         let results: [TextTransformCandidate]
         init(_ results: [TextTransformCandidate]) { self.results = results }
@@ -1309,6 +1313,7 @@ private actor ClipboardDecodeCache {
 private struct ClipboardTextPreview: View {
     let text: String
     let hash: String
+    let cache: ClipboardDecodeCache
     let p: MD3Palette
     @State private var decodes: [TextTransformCandidate] = []
     @State private var expanded = false
@@ -1345,7 +1350,7 @@ private struct ClipboardTextPreview: View {
             }
         }
         .task(id: hash) {
-            let result = await ClipboardDecodeCache.shared.decode(text, hash: hash)
+            let result = await cache.decode(text, hash: hash)
             if !Task.isCancelled { decodes = result }
         }
     }
@@ -1355,14 +1360,36 @@ private struct LauncherClipboardPreviewPane: View {
     @ObservedObject var viewModel: LauncherViewModel
     let p: MD3Palette
 
+    private struct MetadataKey: Equatable {
+        let hash: String
+        let revision: Int
+    }
+
+    private struct Metadata: Sendable {
+        let key: MetadataKey
+        let count: Int
+        let savedAsSecret: Bool?
+
+        // Counting grapheme clusters and normalizing a long text can both scan the entire item.
+        nonisolated static func load(key: MetadataKey, text: String, snippets: [String: SnippetItem]) async -> Self {
+            let saved = snippets.isEmpty ? nil : snippets[SnippetItem.normalizedContentForDeduplication(text)]
+            return Self(key: key, count: text.count, savedAsSecret: saved?.isSensitive)
+        }
+    }
+
+    @State private var metadata: Metadata?
+
     var body: some View {
-        if let item = viewModel.selectedClipboardItem {
+        if let item = viewModel.displayedClipboardItem {
+            let key = MetadataKey(hash: item.contentHash, revision: viewModel.snippetIndexRevision)
+            let info = metadata?.key == key ? metadata : nil
             VStack(alignment: .leading, spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         switch item.kind {
                         case .text:
-                            ClipboardTextPreview(text: item.text ?? "", hash: item.contentHash, p: p)
+                            ClipboardTextPreview(text: item.text ?? "", hash: item.contentHash,
+                                                 cache: viewModel.decodeCache, p: p)
                                 .id(item.contentHash)
 
                         case .image:
@@ -1419,8 +1446,8 @@ private struct LauncherClipboardPreviewPane: View {
                         }
                         Text(LauncherDateFormatters.formattedDate(item.createdAt))
                             .foregroundStyle(p.onSurfaceMuted)
-                        if item.kind == .text, let text = item.text {
-                            Text("· \(text.count) 字")
+                        if item.kind == .text, let info {
+                            Text("· \(info.count) 字")
                                 .foregroundStyle(p.onSurfaceMuted)
                         } else if item.kind == .image, let w = item.imageWidth, let h = item.imageHeight {
                             Text("· \(w)×\(h)")
@@ -1433,8 +1460,7 @@ private struct LauncherClipboardPreviewPane: View {
                     Spacer()
 
                     if item.kind == .text {
-                        let existingSnippet = viewModel.existingSnippet(forClipboardItem: item)
-                        let isSavedToSnippets = existingSnippet != nil
+                        let isSavedToSnippets = info?.savedAsSecret != nil
                         Button {
                             viewModel.addClipboardItemToSnippets(item)
                         } label: {
@@ -1445,9 +1471,9 @@ private struct LauncherClipboardPreviewPane: View {
                         }
                         .buttonStyle(.plain)
                         .help(
-                            existingSnippet == nil
+                            !isSavedToSnippets
                                 ? "添加为备忘 (⌥P)"
-                                : (existingSnippet!.isSensitive ? "已在密文备忘中 (⌥P)" : "已在备忘中 (⌥P)")
+                                : (info?.savedAsSecret == true ? "已在密文备忘中 (⌥P)" : "已在备忘中 (⌥P)")
                         )
                     }
 
@@ -1475,6 +1501,14 @@ private struct LauncherClipboardPreviewPane: View {
                 }
                 .padding(.horizontal, 12)
                 .frame(height: 32)
+            }
+            .task(id: key) {
+                guard let text = item.text else {
+                    metadata = nil
+                    return
+                }
+                let result = await Metadata.load(key: key, text: text, snippets: viewModel.savedSnippetsByNormalizedContent)
+                if !Task.isCancelled { metadata = result }
             }
         } else {
             Text("选择一条记录以预览")

@@ -149,7 +149,9 @@ final class LauncherViewModel: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
 
     private var isActive = false
-    private let searchIndex = ClipboardSearchIndex()
+    private var searchIndex = ClipboardSearchIndex()
+    private(set) var decodeCache = ClipboardDecodeCache()
+    private(set) var snippetIndexRevision = 0
     private var clipboardTask: Task<Void, Never>?
     private var pendingPaste: ((ClipboardItem) -> Void)?
 
@@ -193,6 +195,11 @@ final class LauncherViewModel: ObservableObject {
 
     func requestSearchFocus() {
         focusRequestID = UUID()
+    }
+
+    func releaseClipboardCaches() {
+        searchIndex = ClipboardSearchIndex()
+        decodeCache = ClipboardDecodeCache()
     }
 
     func deactivate() {
@@ -550,8 +557,8 @@ final class LauncherViewModel: ObservableObject {
             applyClipboardResults(items)
             return
         }
+        // Keep the last rendered list in place while searching, but never act on it.
         isFilteringClipboard = true
-        filteredClipboardItems = []
         if isClipboardActionMenuOpen { closeClipboardActionMenu() }
         clipboardTask = Task { [weak self, searchIndex] in
             guard let results = try? await searchIndex.filter(items, query: parsed),
@@ -700,6 +707,7 @@ final class LauncherViewModel: ObservableObject {
             guard !key.isEmpty, map[key] == nil else { continue }
             map[key] = item
         }
+        snippetIndexRevision += 1
         savedSnippetsByNormalizedContent = map
     }
 
@@ -1176,7 +1184,7 @@ final class LauncherViewModel: ObservableObject {
     var currentCount: Int {
         switch mode {
         case .search: return searchResults.count
-        case .clipboard: return filteredClipboardItems.count
+        case .clipboard: return isFilteringClipboard ? 0 : filteredClipboardItems.count
         case .chineseNumeral: return numeralModeItems.count
         case .timeConverter: return timeConverterItems.count
         case .snippets: return filteredSnippets.count
@@ -1184,6 +1192,10 @@ final class LauncherViewModel: ObservableObject {
     }
 
     var selectedClipboardItem: ClipboardItem? {
+        isFilteringClipboard ? nil : displayedClipboardItem
+    }
+
+    var displayedClipboardItem: ClipboardItem? {
         guard mode == .clipboard, filteredClipboardItems.indices.contains(selectedIndex) else { return nil }
         return filteredClipboardItems[selectedIndex]
     }

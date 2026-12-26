@@ -51,10 +51,11 @@ public struct ClipboardItem: Identifiable, Codable, Equatable, Sendable {
     public var previewTitle: String {
         switch kind {
         case .text:
-            let singleLine = (text ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let prefix = trimmed.lazy.filter { $0 != "\r" }.prefix(120)
+            let singleLine = String(prefix)
+                .replacingOccurrences(of: "\r\n", with: "\n")
                 .replacingOccurrences(of: "\n", with: " ↵ ")
-                .replacingOccurrences(of: "\r", with: "")
             return singleLine.isEmpty ? "(空白文本)" : String(singleLine.prefix(120))
         case .image:
             if let w = imageWidth, let h = imageHeight {

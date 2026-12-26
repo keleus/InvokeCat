@@ -202,6 +202,7 @@ final class LauncherWindowController: NSObject, NSWindowDelegate {
         mountedStyle = nil
         mountedContentSize = .zero
         ClipboardManager.shared.clearThumbnailCache()
+        viewModel.releaseClipboardCaches()
     }
 
     func windowDidResignKey(_ notification: Notification) {
