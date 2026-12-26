@@ -95,6 +95,7 @@ struct SettingsView: View {
     @State private var launchAtLogin = AccessibilityHelper.isLaunchAtLoginEnabled
     @State private var isAXTrusted = AccessibilityHelper.isTrusted
     @State private var newExcludedBundleID = ""
+    @State private var confirmingClearHistory = false
     @State private var selectedAppToAddRule = ""
     @State private var selectedSourceToAddRule = ""
     @State private var newMuteSSID = ""
@@ -958,11 +959,12 @@ struct SettingsView: View {
             }
 
             MD3SettingsCard(title: "已设置的应用规则（\(sortedRules.count) 个）", p: p) {
-                HStack(spacing: 8) {
+                MD3AdaptiveRow {
                     MD3Dropdown(
                         selection: $selectedAppToAddRule,
                         options: installedAppOptions,
-                        width: 185
+                        width: 185,
+                        searchPrompt: "搜索应用"
                     )
 
                     MD3Dropdown(
@@ -970,7 +972,7 @@ struct SettingsView: View {
                         options: addSourceOptions,
                         width: 175
                     )
-
+                } actions: {
                     Button("添加") {
                         guard !selectedAppToAddRule.isEmpty, !selectedSourceToAddRule.isEmpty else { return }
                         inputSourceManager.setRule(
@@ -982,8 +984,6 @@ struct SettingsView: View {
                     }
                     .buttonStyle(MD3FilledButtonStyle())
                     .disabled(selectedAppToAddRule.isEmpty || selectedSourceToAddRule.isEmpty)
-
-                    Spacer()
 
                     Button {
                         inputSourceManager.refreshAvailableSources()
@@ -2010,10 +2010,15 @@ struct SettingsView: View {
                     }
                     .buttonStyle(MD3OutlinedButtonStyle())
 
-                    Button("清空全部") {
-                        clipboardManager.clearAll()
-                    }
-                    .buttonStyle(MD3FilledButtonStyle(isDestructive: true))
+                    Button("清空全部") { confirmingClearHistory = true }
+                        .buttonStyle(MD3FilledButtonStyle(isDestructive: true))
+                        .disabled(clipboardManager.items.isEmpty)
+                        .alert("清空全部剪切板历史？", isPresented: $confirmingClearHistory) {
+                            Button("取消", role: .cancel) {}
+                            Button("清空全部", role: .destructive) { clipboardManager.clearAll() }
+                        } message: {
+                            Text("所有记录和图片都将被删除，包括置顶记录。此操作无法撤销。")
+                        }
                 }
             }
         }

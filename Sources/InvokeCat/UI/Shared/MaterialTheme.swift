@@ -62,6 +62,10 @@ struct MD3Palette {
         isDark ? Color(hex: 0xF2B8B5) : Color(hex: 0xB3261E)
     }
 
+    var onError: Color {
+        isDark ? Color(hex: 0x601410) : Color(hex: 0xFFFFFF)
+    }
+
     // Text & Outlines
     var onSurface: Color {
         isDark ? Color(hex: 0xE3E3E3) : Color(hex: 0x1F1F1F)
@@ -70,7 +74,7 @@ struct MD3Palette {
         isDark ? Color(hex: 0xC4C7C5) : Color(hex: 0x444746)
     }
     var onSurfaceMuted: Color {
-        isDark ? Color(hex: 0x8E918F) : Color(hex: 0x747775)
+        isDark ? Color(hex: 0xA6AAA8) : Color(hex: 0x626664)
     }
     var outline: Color {
         isDark ? Color(hex: 0x5E5E5E) : Color(hex: 0xC4C7C5)
@@ -149,7 +153,7 @@ struct MD3FilledButtonStyle: ButtonStyle {
         let p = MD3Palette(colorScheme)
         configuration.label
             .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(isDestructive ? Color.white : p.onPrimary)
+            .foregroundStyle(isDestructive ? p.onError : p.onPrimary)
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
             .background(
@@ -236,6 +240,7 @@ struct MD3Dropdown<Value: Hashable>: View {
     @Binding var selection: Value
     let options: [MD3DropdownOption<Value>]
     var width: CGFloat? = nil
+    var searchPrompt: String? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var isExpanded = false
@@ -279,24 +284,90 @@ struct MD3Dropdown<Value: Hashable>: View {
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
         .popover(isPresented: $isExpanded, arrowEdge: .bottom) {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(options) { option in
-                    let isSelected = option.value == selection
-                    MD3MenuRowButton(
-                        title: option.title,
-                        subtitle: option.subtitle,
-                        isSelected: isSelected,
-                        p: p
-                    ) {
-                        selection = option.value
-                        isExpanded = false
+            MD3DropdownMenu(options: options, selected: selection, width: width ?? 180,
+                            searchPrompt: searchPrompt, p: p) { value in
+                selection = value
+                isExpanded = false
+            }
+            .presentationBackground(p.surfaceContainerLowest)
+        }
+    }
+}
+
+struct MD3DropdownMenu<Value: Hashable>: View {
+    let options: [MD3DropdownOption<Value>]
+    let selected: Value
+    let width: CGFloat
+    let searchPrompt: String?
+    let p: MD3Palette
+    let choose: (Value) -> Void
+    @State private var query = ""
+
+    var body: some View {
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = keyword.isEmpty ? options : options.filter {
+            $0.title.localizedCaseInsensitiveContains(keyword)
+        }
+        VStack(alignment: .leading, spacing: 6) {
+            if let searchPrompt {
+                TextField(searchPrompt, text: $query)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit {
+                        if !keyword.isEmpty, let first = matches.first { choose(first.value) }
+                    }
+            }
+            if searchPrompt != nil || options.count > 8 {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 2) { rows(matches) }
+                    }
+                    .frame(height: 280)
+                    .overlay {
+                        if matches.isEmpty { Text("无匹配项").foregroundStyle(p.onSurfaceMuted) }
+                    }
+                    .onAppear { proxy.scrollTo(selected, anchor: .center) }
+                    .onChange(of: query) { _, _ in
+                        if let first = matches.first { proxy.scrollTo(first.id, anchor: .top) }
                     }
                 }
+                .frame(width: max(width, 248))
+            } else {
+                VStack(spacing: 2) { rows(matches) }
             }
-            .padding(6)
-            .frame(minWidth: max(width ?? 180, 170))
-            .background(p.surfaceContainerLowest)
-            .presentationBackground(p.surfaceContainerLowest)
+        }
+        .padding(6)
+        .frame(minWidth: max(width, 170))
+        .background(p.surfaceContainerLowest)
+    }
+
+    private func rows(_ matches: [MD3DropdownOption<Value>]) -> some View {
+        ForEach(matches) { option in
+            MD3MenuRowButton(title: option.title, subtitle: option.subtitle,
+                             isSelected: option.value == selected, p: p) {
+                choose(option.value)
+            }
+            .help(option.title)
+        }
+    }
+}
+
+/// Keep each control group together when a settings card gets narrow.
+struct MD3AdaptiveRow<Fields: View, Actions: View>: View {
+    @ViewBuilder let fields: Fields
+    @ViewBuilder let actions: Actions
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                HStack(spacing: 8) { fields }
+                Spacer(minLength: 0)
+                HStack(spacing: 8) { actions }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) { fields }
+                HStack(spacing: 8) { actions }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
         }
     }
 }
