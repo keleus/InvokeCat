@@ -335,22 +335,22 @@ public struct AppSettingsData: Codable, Equatable, Sendable {
     // Updates (local-only preference)
     public var autoCheckUpdates: Bool? = true
 
-    // Automation (local-only: migrated from Hammerspoon; never synced)
+    // Automation (local-only; never synced; disabled by default until user opts in)
     public var appFocusRules: [AppFocusHotKeyRule]? = nil
-    public var wifiSpeakerMuteEnabled: Bool? = true
-    public var wifiMuteSSIDs: String? = "Deepvision"
-    public var wifiUnmuteSSIDs: String? = "Celeus"
+    public var wifiSpeakerMuteEnabled: Bool? = false
+    public var wifiMuteSSIDs: String? = ""
+    public var wifiUnmuteSSIDs: String? = ""
     public var wifiRestoreVolume: Int? = 50
     /// CoreAudio DeviceUID strings of output devices selected for Wi-Fi mute; `nil` = default built-in outputs.
     public var wifiTargetDeviceUIDs: [String]? = nil
-    public var audioDeviceVolumeEnabled: Bool? = true
+    public var audioDeviceVolumeEnabled: Bool? = false
     public var audioDeviceVolumeKeyword: String? = "Celeus AirPods"
     public var audioDeviceVolumeLevel: Int? = 30
 
     public init() {}
 
     public var resolvedAudioDeviceVolumeEnabled: Bool {
-        audioDeviceVolumeEnabled ?? true
+        audioDeviceVolumeEnabled ?? false
     }
 
     public var resolvedAudioDeviceVolumeKeyword: String {
@@ -366,15 +366,15 @@ public struct AppSettingsData: Codable, Equatable, Sendable {
     }
 
     public var resolvedWifiSpeakerMuteEnabled: Bool {
-        wifiSpeakerMuteEnabled ?? true
+        wifiSpeakerMuteEnabled ?? false
     }
 
     public var resolvedWifiMuteSSIDs: [String] {
-        Self.parseSSIDList(wifiMuteSSIDs ?? "Deepvision")
+        Self.parseSSIDList(wifiMuteSSIDs ?? "")
     }
 
     public var resolvedWifiUnmuteSSIDs: [String] {
-        Self.parseSSIDList(wifiUnmuteSSIDs ?? "Celeus")
+        Self.parseSSIDList(wifiUnmuteSSIDs ?? "")
     }
 
     public var resolvedWifiRestoreVolume: Int {

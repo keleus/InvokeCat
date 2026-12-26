@@ -16,7 +16,7 @@ struct OutputDeviceOption: Identifiable, Equatable {
     var id: String { uid }
 }
 
-/// Hammerspoon audio automation:
+/// Local audio automation (disabled by default until enabled in Settings):
 /// 1. Wi-Fi SSID transitions mute/unmute user-selected output devices (default: built-in speaker only).
 /// 2. Default output device change to a keyword match (e.g. "Celeus AirPods") sets its volume (default 30%).
 @MainActor
@@ -86,17 +86,15 @@ final class WiFiSpeakerController: NSObject, ObservableObject {
     }
 
     private func syncConfiguration(starting: Bool) {
-        let settings = AppSettingsStore.shared.data
-        if settings.resolvedWifiSpeakerMuteEnabled || settings.resolvedAudioDeviceVolumeEnabled {
-            if locationAuthorized || !settings.resolvedWifiSpeakerMuteEnabled {
-                locationManager.desiredAccuracy = kCLLocationAccuracyKilometer
-                locationManager.startUpdatingLocation()
-            }
-            if !starting && settings.resolvedWifiSpeakerMuteEnabled && !locationAuthorized && locationManager.authorizationStatus == .notDetermined {
-                locationManager.requestWhenInUseAuthorization()
-            }
+        let wifiEnabled = AppSettingsStore.shared.data.resolvedWifiSpeakerMuteEnabled
+        if wifiEnabled, locationAuthorized {
+            locationManager.desiredAccuracy = kCLLocationAccuracyKilometer
+            locationManager.startUpdatingLocation()
         } else {
             locationManager.stopUpdatingLocation()
+            if !wifiEnabled, currentSSID != nil {
+                currentSSID = nil
+            }
         }
     }
 
@@ -141,7 +139,7 @@ final class WiFiSpeakerController: NSObject, ObservableObject {
         refreshAvailableDevices()
         refreshLocationStatus()
 
-        if locationAuthorized {
+        if locationAuthorized, AppSettingsStore.shared.data.resolvedWifiSpeakerMuteEnabled {
             let ssid = CWWiFiClient.shared().interface()?.ssid()
             if currentSSID != ssid { currentSSID = ssid }
 
@@ -198,7 +196,7 @@ final class WiFiSpeakerController: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - AirPods / Headset Auto Volume (from Hammerspoon)
+    // MARK: - AirPods / Headset Auto Volume
 
     private func pollDefaultOutputDeviceVolumeRule() {
         let settings = AppSettingsStore.shared.data
@@ -392,7 +390,7 @@ extension WiFiSpeakerController: CLLocationManagerDelegate {
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         Task { @MainActor in
             self.refreshLocationStatus()
-            if self.locationAuthorized {
+            if self.locationAuthorized && AppSettingsStore.shared.data.resolvedWifiSpeakerMuteEnabled {
                 self.locationManager.desiredAccuracy = kCLLocationAccuracyKilometer
                 self.locationManager.startUpdatingLocation()
                 self.hasBaselineSSID = false

@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 
-/// Hammerspoon-style `launchOrFocus` toggle:
+/// Application launch-or-focus toggle:
 /// frontmost -> hide; otherwise launch (if needed) or focus/unhide.
 @MainActor
 enum AppFocusService {

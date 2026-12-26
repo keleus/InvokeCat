@@ -95,6 +95,8 @@ struct SettingsView: View {
     @State private var selectedSourceToAddRule = ""
     @State private var selectedAppToAddFocusRule = ""
     @State private var newAppFocusHotKey = HotKeyCombo(keyCode: UInt32(kVK_ANSI_T), modifiers: UInt32(controlKey | cmdKey))
+    @State private var newMuteSSID = ""
+    @State private var newUnmuteSSID = ""
     @State private var expandedChannelID: UUID?
     @State private var testingChannelID: UUID?
     @State private var channelTestResults: [UUID: String] = [:]
@@ -752,6 +754,91 @@ struct SettingsView: View {
 
     // MARK: - Automation Content (Wi-Fi Speaker Mute & Headset Volume)
 
+    private func ssidRuleEditor(
+        title: String,
+        subtitle: String,
+        emptyHint: String,
+        placeholder: String,
+        ssids: [String],
+        input: Binding<String>,
+        onAdd: @escaping () -> Void,
+        onRemove: @escaping (String) -> Void,
+        p: MD3Palette
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(p.onSurface)
+                Text(subtitle)
+                    .font(.system(size: 11))
+                    .foregroundStyle(p.onSurfaceMuted)
+            }
+
+            HStack(spacing: 8) {
+                TextField(placeholder, text: input)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 230)
+                    .onSubmit {
+                        if canAddSSIDs(input.wrappedValue, existing: ssids) { onAdd() }
+                    }
+                Button("添加") { onAdd() }
+                    .buttonStyle(MD3OutlinedButtonStyle())
+                    .disabled(!canAddSSIDs(input.wrappedValue, existing: ssids))
+                Spacer()
+            }
+
+            if ssids.isEmpty {
+                Text(emptyHint)
+                    .font(.system(size: 11))
+                    .foregroundStyle(p.onSurfaceMuted)
+            } else {
+                ForEach(ssids, id: \.self) { ssid in
+                    HStack(spacing: 8) {
+                        Image(systemName: "wifi")
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.primary)
+                        Text(ssid)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(p.onSurface)
+                        Spacer()
+                        Button {
+                            onRemove(ssid)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 13))
+                                .foregroundStyle(p.onSurfaceMuted)
+                        }
+                        .buttonStyle(.plain)
+                        .help("删除此网络")
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(p.surfaceContainer.opacity(0.6)))
+                }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func canAddSSIDs(_ input: String, existing: [String]) -> Bool {
+        let newOnes = AppSettingsData.parseSSIDList(input).filter { !existing.contains($0) }
+        return !newOnes.isEmpty
+    }
+
+    private func addSSIDs(from input: String, existing raw: String, setter: (String) -> Void) {
+        var list = AppSettingsData.parseSSIDList(raw)
+        for item in AppSettingsData.parseSSIDList(input) where !list.contains(item) {
+            list.append(item)
+        }
+        setter(list.joined(separator: ", "))
+    }
+
+    private func removeSSID(_ target: String, from raw: String, setter: (String) -> Void) {
+        let filtered = AppSettingsData.parseSSIDList(raw).filter { $0 != target }
+        setter(filtered.joined(separator: ", "))
+    }
+
     private var wifiMuteEnabledBinding: Binding<Bool> {
         Binding(
             get: { store.data.resolvedWifiSpeakerMuteEnabled },
@@ -790,7 +877,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("当前 Wi-Fi：\(wifiSpeaker.currentSSID ?? "未获取到")")
+                            Text("当前 Wi-Fi：\(wifiSpeaker.currentSSID ?? (store.data.resolvedWifiSpeakerMuteEnabled ? "未获取到" : "未启用自动静音"))")
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(p.onSurface)
                             Text("定位权限：\(wifiSpeaker.locationAuthorized ? "已授权" : (wifiSpeaker.locationDenied ? "已拒绝（需在系统设置中开启）" : "未授权（macOS 读取 SSID 必需）")) · 系统定位服务：\(wifiSpeaker.locationServicesEnabled ? "已开启" : "已关闭")")
@@ -857,23 +944,49 @@ struct SettingsView: View {
 
                     MD3Divider()
 
-                    MD3SettingsRow(title: "静音网络 SSID", subtitle: "连入这些 Wi-Fi 时自动静音勾选设备，多个用逗号分隔", p: p) {
-                        TextField("如 Deepvision", text: Binding(
-                            get: { store.data.wifiMuteSSIDs ?? "Deepvision" },
-                            set: { store.data.wifiMuteSSIDs = $0 }
-                        ))
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 200)
-                    }
+                    ssidRuleEditor(
+                        title: "静音网络 SSID",
+                        subtitle: "连入列表中的任一 Wi-Fi 时自动静音勾选设备",
+                        emptyHint: "暂未添加静音网络，不会在任何 Wi-Fi 下自动静音",
+                        placeholder: "输入 Wi-Fi 名称（SSID）",
+                        ssids: AppSettingsData.parseSSIDList(store.data.wifiMuteSSIDs ?? ""),
+                        input: $newMuteSSID,
+                        onAdd: {
+                            addSSIDs(from: newMuteSSID, existing: store.data.wifiMuteSSIDs ?? "") {
+                                store.data.wifiMuteSSIDs = $0
+                            }
+                            newMuteSSID = ""
+                        },
+                        onRemove: { target in
+                            removeSSID(target, from: store.data.wifiMuteSSIDs ?? "") {
+                                store.data.wifiMuteSSIDs = $0
+                            }
+                        },
+                        p: p
+                    )
 
-                    MD3SettingsRow(title: "取消静音网络 SSID", subtitle: "连入这些 Wi-Fi 时取消静音；留空则不自动取消静音", p: p) {
-                        TextField("如 Celeus，可留空", text: Binding(
-                            get: { store.data.wifiUnmuteSSIDs ?? "Celeus" },
-                            set: { store.data.wifiUnmuteSSIDs = $0 }
-                        ))
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 200)
-                    }
+                    MD3Divider()
+
+                    ssidRuleEditor(
+                        title: "取消静音网络 SSID",
+                        subtitle: "连入列表中的任一 Wi-Fi 时取消静音；不添加则不会自动取消静音",
+                        emptyHint: "暂未添加取消静音网络（不会自动取消静音）",
+                        placeholder: "输入 Wi-Fi 名称（SSID）",
+                        ssids: AppSettingsData.parseSSIDList(store.data.wifiUnmuteSSIDs ?? ""),
+                        input: $newUnmuteSSID,
+                        onAdd: {
+                            addSSIDs(from: newUnmuteSSID, existing: store.data.wifiUnmuteSSIDs ?? "") {
+                                store.data.wifiUnmuteSSIDs = $0
+                            }
+                            newUnmuteSSID = ""
+                        },
+                        onRemove: { target in
+                            removeSSID(target, from: store.data.wifiUnmuteSSIDs ?? "") {
+                                store.data.wifiUnmuteSSIDs = $0
+                            }
+                        },
+                        p: p
+                    )
 
                     MD3SettingsRow(title: "取消静音时恢复音量", subtitle: "0% 表示只取消静音、保持当前音量不变", p: p) {
                         HStack(spacing: 8) {
@@ -921,7 +1034,7 @@ struct SettingsView: View {
                 }
             }
 
-            MD3SettingsCard(title: "耳机 / AirPods 自动音量（迁移自 Hammerspoon）", p: p) {
+            MD3SettingsCard(title: "耳机 / AirPods 自动音量", p: p) {
                 MD3SettingsRow(
                     title: "连接指定耳机时自动调音量",
                     subtitle: "当系统默认输出切换为名称包含关键词的设备时，自动设置其输出音量",

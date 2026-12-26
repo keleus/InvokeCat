@@ -1702,15 +1702,15 @@ final class InvokeCatCoreTests: XCTestCase {
         XCTAssertEqual(settings.resolvedAppFocusRules.count, 1)
         XCTAssertEqual(settings.resolvedAppFocusRules.first?.bundleID, "com.superlogical.rex")
         XCTAssertEqual(settings.resolvedAppFocusRules.first?.hotKey.displayString, "⌃⌘T")
-        XCTAssertTrue(settings.resolvedWifiSpeakerMuteEnabled)
-        XCTAssertEqual(settings.resolvedWifiMuteSSIDs, ["Deepvision"])
-        XCTAssertEqual(settings.resolvedWifiUnmuteSSIDs, ["Celeus"])
+        XCTAssertFalse(settings.resolvedWifiSpeakerMuteEnabled)
+        XCTAssertEqual(settings.resolvedWifiMuteSSIDs, [])
+        XCTAssertEqual(settings.resolvedWifiUnmuteSSIDs, [])
         XCTAssertEqual(settings.resolvedWifiRestoreVolume, 50)
 
         // Legacy settings JSON missing new keys decodes cleanly and gets defaults
         let baseData = try JSONEncoder().encode(AppSettingsData())
         var legacyDict = try XCTUnwrap(try JSONSerialization.jsonObject(with: baseData) as? [String: Any])
-        XCTAssertTrue(settings.resolvedAudioDeviceVolumeEnabled)
+        XCTAssertFalse(settings.resolvedAudioDeviceVolumeEnabled)
         XCTAssertEqual(settings.resolvedAudioDeviceVolumeKeyword, "Celeus AirPods")
         XCTAssertEqual(settings.resolvedAudioDeviceVolumeLevel, 30)
         XCTAssertNil(settings.wifiTargetDeviceUIDs)
@@ -1721,10 +1721,12 @@ final class InvokeCatCoreTests: XCTestCase {
         let raw = try JSONSerialization.data(withJSONObject: legacyDict)
         let decoded = try JSONDecoder().decode(AppSettingsData.self, from: raw)
         XCTAssertEqual(decoded.resolvedAppFocusRules, [AppFocusHotKeyRule.defaultRex])
-        XCTAssertEqual(decoded.resolvedWifiMuteSSIDs, ["Deepvision"])
+        XCTAssertEqual(decoded.resolvedWifiMuteSSIDs, [])
         XCTAssertEqual(decoded.resolvedWifiRestoreVolume, 50)
         XCTAssertNil(decoded.wifiTargetDeviceUIDs)
         XCTAssertEqual(decoded.resolvedAudioDeviceVolumeLevel, 30)
+        XCTAssertFalse(decoded.resolvedWifiSpeakerMuteEnabled)
+        XCTAssertFalse(decoded.resolvedAudioDeviceVolumeEnabled)
 
         var multiTarget = decoded
         multiTarget.wifiTargetDeviceUIDs = ["BuiltInSpeakerDevice", "61A9A127-0000-0000-0423-0104B53C2278"]
