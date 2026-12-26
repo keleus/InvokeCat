@@ -44,7 +44,9 @@ final class LauncherWindowController: NSObject, NSWindowDelegate {
         }
 
         AppSearchService.shared.refreshIfNeeded()
-        ClipboardManager.shared.applyRetentionPolicy()
+        if AppSettingsStore.shared.data.resolvedClipboardRetentionPeriod != .forever {
+            ClipboardManager.shared.applyRetentionPolicy()
+        }
         viewModel.reset(mode: mode)
 
         let screen = AdaptiveWindowMetrics.activeScreen()

@@ -14,6 +14,7 @@ final class ClipboardManager: ObservableObject {
     private var suppressUntil: Date = .distantPast
     private var lastRetentionCheckAt: Date = .distantPast
     private let historyFileURL: URL
+    private let historyWriter: ClipboardHistoryWriter
     private let imagesDirectoryURL: URL
     private let thumbnailCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
@@ -33,6 +34,7 @@ final class ClipboardManager: ObservableObject {
     private init() {
         let base = AppSettingsStore.appSupportDirectory
         self.historyFileURL = base.appendingPathComponent("clipboard_history.json")
+        self.historyWriter = ClipboardHistoryWriter(url: historyFileURL)
         self.imagesDirectoryURL = base.appendingPathComponent("clipboard_images", isDirectory: true)
         try? FileManager.default.createDirectory(at: imagesDirectoryURL, withIntermediateDirectories: true)
         loadHistory()
@@ -445,7 +447,10 @@ final class ClipboardManager: ObservableObject {
     }
 
     private func saveHistory() {
-        guard let data = try? JSONEncoder().encode(items) else { return }
-        try? data.write(to: historyFileURL, options: .atomic)
+        historyWriter.save(items)
+    }
+
+    func flushHistory() {
+        historyWriter.flush()
     }
 }

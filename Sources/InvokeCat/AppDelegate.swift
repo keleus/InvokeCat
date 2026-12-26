@@ -82,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         CleanModeController.shared.exit(animated: false)
         HotKeyManager.shared.unregisterAll()
         ClipboardManager.shared.stopMonitoring()
+        ClipboardManager.shared.flushHistory()
         MouseSelectionMonitor.shared.stop()
         InputSourceManager.shared.stop()
         CloudSyncManager.shared.stop()
