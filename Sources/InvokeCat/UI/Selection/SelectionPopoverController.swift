@@ -56,6 +56,7 @@ final class SelectionPopoverController: NSObject, NSWindowDelegate {
     private let viewModel = SelectionActionViewModel()
     private var panel: FloatingHUDPanel?
     private var localKeyMonitor: Any?
+    private var resizeWorkItem: DispatchWorkItem?
     private var autoHideWorkItem: DispatchWorkItem?
     private var isShowingCircle = false
     private var lastAnchorPoint: NSPoint = .zero
@@ -101,6 +102,8 @@ final class SelectionPopoverController: NSObject, NSWindowDelegate {
             && !isShowingCircle
             && !LauncherWindowController.shared.isVisible
 
+        resizeWorkItem?.cancel()
+        resizeWorkItem = nil
         autoHideWorkItem?.cancel()
         autoHideWorkItem = nil
         removeKeyMonitor()
@@ -125,6 +128,8 @@ final class SelectionPopoverController: NSObject, NSWindowDelegate {
     }
 
     private func showCircularButton(near point: NSPoint) {
+        resizeWorkItem?.cancel()
+        resizeWorkItem = nil
         autoHideWorkItem?.cancel()
         removeKeyMonitor()
         panel?.delegate = nil
@@ -174,6 +179,8 @@ final class SelectionPopoverController: NSObject, NSWindowDelegate {
             previousApp = front
         }
 
+        resizeWorkItem?.cancel()
+        resizeWorkItem = nil
         autoHideWorkItem?.cancel()
         autoHideWorkItem = nil
         removeKeyMonitor()
@@ -213,15 +220,9 @@ final class SelectionPopoverController: NSObject, NSWindowDelegate {
             shadowYOffset: 6
         )
 
-        DispatchQueue.main.async { [weak self, weak p] in
-            guard let self, let p, let fit = NativeHUDChrome.fittingContentSize(in: p) else { return }
-            let fitHeight = min(self.currentPopoverMaxHeight, max(160, fit.height))
-            NativeHUDChrome.updateContentSize(NSSize(width: self.currentPopoverWidth, height: fitHeight), in: p)
-            self.positionPopover(p, near: point, verticalOffset: 10)
-        }
-
         positionPopover(p, near: point, verticalOffset: 10)
         self.panel = p
+        resizePanelForCurrentContent(delay: 0)
         p.orderFrontRegardless()
         p.makeKeyAndOrderFront(nil)
         installKeyMonitor()
@@ -375,19 +376,23 @@ final class SelectionPopoverController: NSObject, NSWindowDelegate {
         }
     }
 
-    private func resizePanelForCurrentContent() {
-        guard let p = panel, !isShowingCircle else { return }
-        DispatchQueue.main.async { [weak self, weak p] in
-            guard let self, let p, let fit = NativeHUDChrome.fittingContentSize(in: p) else { return }
-            let targetHeight: CGFloat
-            if self.viewModel.isInSubmenu {
-                targetHeight = min(self.currentPopoverMaxHeight, max(240, fit.height))
-            } else {
-                targetHeight = min(self.currentPopoverMaxHeight, max(160, fit.height))
-            }
-            NativeHUDChrome.updateContentSize(NSSize(width: self.currentPopoverWidth, height: targetHeight), in: p)
+    private func resizePanelForCurrentContent(delay: TimeInterval = 1.0 / 30) {
+        guard let p = panel, !isShowingCircle, resizeWorkItem == nil else { return }
+        // Coalesce streaming chunks without postponing the next layout on every token.
+        let work = DispatchWorkItem { [weak self, weak p] in
+            guard let self else { return }
+            self.resizeWorkItem = nil
+            guard let p, self.panel === p, !self.isShowingCircle,
+                  let fit = NativeHUDChrome.fittingContentSize(in: p) else { return }
+            let minimum: CGFloat = self.viewModel.isInSubmenu ? 240 : 160
+            let height = min(self.currentPopoverMaxHeight, max(minimum, ceil(fit.height)))
+            let currentHeight = p.frame.height - 2 * NativeHUDChrome.standardShadowInset
+            guard abs(currentHeight - height) >= 0.5 else { return }
+            NativeHUDChrome.updateContentSize(NSSize(width: self.currentPopoverWidth, height: height), in: p)
             self.positionPopover(p, near: self.lastAnchorPoint, verticalOffset: 10)
         }
+        resizeWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func removeKeyMonitor() {
