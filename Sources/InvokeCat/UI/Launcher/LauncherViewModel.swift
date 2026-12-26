@@ -1230,11 +1230,20 @@ final class LauncherViewModel: ObservableObject {
             ),
             (
                 .openSettings(
+                    tab: .shortcuts,
+                    title: "快捷键设置",
+                    subtitle: "启动器、剪切板、划词与应用窗口呼出"
+                ),
+                ["快捷键", "快捷键设置", "热键", "应用呼出", "窗口呼出", "窗口聚焦", "划词快捷键",
+                 "剪切板快捷键", "剪贴板快捷键", "启动器快捷键", "hotkey", "hotkeys", "shortcut", "shortcuts"]
+            ),
+            (
+                .openSettings(
                     tab: .general,
                     title: "应用设置",
-                    subtitle: "快捷键、权限、开机启动与软件更新 (⌘,)"
+                    subtitle: "语言、权限、开机启动与软件更新 (⌘,)"
                 ),
-                ["设置", "应用设置", "偏好设置", "快捷键", "热键", "应用呼出", "窗口呼出", "窗口聚焦", "settings", "setting", "preferences", "pref", "config", "hotkey", "shortcut"]
+                ["设置", "应用设置", "偏好设置", "settings", "setting", "preferences", "pref", "config"]
             )
         ]
 

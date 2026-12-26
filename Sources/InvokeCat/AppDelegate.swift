@@ -1,5 +1,4 @@
 import AppKit
-import Combine
 import InvokeCatCore
 import os.log
 
@@ -22,10 +21,6 @@ private final class ClosureMenuItem: NSMenuItem {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var workspaceActivationObserver: NSObjectProtocol?
-    private var settingsCancellable: AnyCancellable?
-    private var registeredAppFocusIDs: Set<UInt32> = []
-    private var lastObservedAppFocusRules: [AppFocusHotKeyRule] = []
-
     private enum HotKeyID {
         static let launcher: UInt32 = 1
         static let clipboard: UInt32 = 2
@@ -54,17 +49,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         InputSourceManager.shared.start()
         CloudSyncManager.shared.start()
         UpdateManager.shared.start()
-
-        lastObservedAppFocusRules = AppSettingsStore.shared.data.resolvedAppFocusRules
-        settingsCancellable = AppSettingsStore.shared.$data
-            .receive(on: RunLoop.main)
-            .sink { [weak self] newData in
-                guard let self else { return }
-                if newData.resolvedAppFocusRules != self.lastObservedAppFocusRules {
-                    self.lastObservedAppFocusRules = newData.resolvedAppFocusRules
-                    self.registerHotKeys()
-                }
-            }
 
         workspaceActivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
@@ -103,7 +87,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         CloudSyncManager.shared.stop()
         UpdateManager.shared.stop()
         WiFiSpeakerController.shared.stop()
-        settingsCancellable?.cancel()
     }
 
     func applicationDidResignActive(_ notification: Notification) {
@@ -170,6 +153,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func registerHotKeys() {
+        // Removing an application shifts the registration IDs of subsequent rules.
+        HotKeyManager.shared.unregisterAll()
         let settings = AppSettingsStore.shared.data
         HotKeyManager.shared.register(id: HotKeyID.launcher, combo: settings.launcherHotKey) {
             Task { @MainActor in
@@ -191,8 +176,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     MouseSelectionMonitor.shared.captureSelectionNow(immediateExpand: true)
                 }
             }
-        } else {
-            HotKeyManager.shared.unregister(id: HotKeyID.selection)
         }
 
         var reserved = Set([settings.launcherHotKey, settings.clipboardHotKey])
@@ -200,10 +183,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             reserved.insert(settings.resolvedSelectionHotKey)
         }
 
-        var nextIDs = Set<UInt32>()
         var usedCombos = reserved
         var registeredCount = 0
-        for (index, rule) in settings.resolvedAppFocusRules.prefix(50).enumerated() {
+        for (index, rule) in settings.resolvedAppFocusRules.prefix(AppSettingsData.appFocusLimit).enumerated() {
             let trimmedID = rule.bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedID.isEmpty else { continue }
             guard !usedCombos.contains(rule.hotKey) else {
@@ -212,7 +194,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             usedCombos.insert(rule.hotKey)
             let hotKeyID = HotKeyID.appFocusBase + UInt32(index)
-            nextIDs.insert(hotKeyID)
             let ok = HotKeyManager.shared.register(id: hotKeyID, combo: rule.hotKey) {
                 Task { @MainActor in
                     guard !CleanModeController.shared.isActive else { return }
@@ -222,10 +203,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if ok { registeredCount += 1 }
         }
         Logger(subsystem: "com.invokecat.app", category: "Hotkeys").notice("App focus hotkeys registered: \(registeredCount, privacy: .public) (rules: \(settings.resolvedAppFocusRules.count, privacy: .public))")
-        for staleID in registeredAppFocusIDs.subtracting(nextIDs) {
-            HotKeyManager.shared.unregister(id: staleID)
-        }
-        registeredAppFocusIDs = nextIDs
     }
 
     private func setupMainMenu() {

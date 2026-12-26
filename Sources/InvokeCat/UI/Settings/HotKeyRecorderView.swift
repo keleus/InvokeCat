@@ -3,72 +3,69 @@ import Carbon
 import InvokeCatCore
 import SwiftUI
 
-struct HotKeyRecorderButton: View {
-    @Binding var combo: HotKeyCombo
-    var onChanged: (HotKeyCombo) -> Void
+/// One monitor for the whole list, including when the user switches between rows.
+@MainActor
+final class HotKeyRecorder: ObservableObject {
+    @Published private(set) var action: GlobalShortcut.Action?
+    private var monitor: Any?
+    private var restoreHotKeys: (() -> Void)?
 
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var isRecording = false
-    @State private var monitor: Any?
-
-    var body: some View {
-        let p = MD3Palette(colorScheme)
-        Button {
-            if isRecording {
-                stopRecording()
-            } else {
-                startRecording()
-            }
-        } label: {
-            Text(isRecording ? "按下新快捷键…" : combo.displayString)
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .foregroundStyle(isRecording ? p.onPrimaryContainer : p.onSurface)
-                .frame(minWidth: 112, minHeight: 28)
-                .padding(.horizontal, 12)
-                .background(
-                    Capsule()
-                        .fill(isRecording ? p.primaryContainer : p.surfaceContainer)
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(isRecording ? p.primary : p.outlineVariant, lineWidth: isRecording ? 1.5 : 1)
-                )
-        }
-        .buttonStyle(.plain)
-        .onDisappear {
-            stopRecording()
-        }
-    }
-
-    private func startRecording() {
-        isRecording = true
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            if event.keyCode == 53 { // Escape cancels
-                stopRecording()
+    func start(_ shortcut: GlobalShortcut, restore: @escaping () -> Void,
+               onRecord: @escaping (HotKeyCombo) -> Void) {
+        stop()
+        action = shortcut.id
+        restoreHotKeys = restore
+        // Carbon would otherwise consume combinations that already have an action.
+        HotKeyManager.shared.unregisterAll()
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            if event.keyCode == kVK_Escape {
+                self.stop()
                 return nil
             }
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            var carbonMods: UInt32 = 0
-            if flags.contains(.command) { carbonMods |= UInt32(cmdKey) }
-            if flags.contains(.option) { carbonMods |= UInt32(optionKey) }
-            if flags.contains(.control) { carbonMods |= UInt32(controlKey) }
-            if flags.contains(.shift) { carbonMods |= UInt32(shiftKey) }
+            let flags = event.modifierFlags
+            var modifiers: UInt32 = 0
+            if flags.contains(.command) { modifiers |= UInt32(cmdKey) }
+            if flags.contains(.option) { modifiers |= UInt32(optionKey) }
+            if flags.contains(.control) { modifiers |= UInt32(controlKey) }
+            if flags.contains(.shift) { modifiers |= UInt32(shiftKey) }
+            guard modifiers != 0 else { return nil }
 
-            guard carbonMods != 0 else { return nil }
-
-            let newCombo = HotKeyCombo(keyCode: UInt32(event.keyCode), modifiers: carbonMods)
-            combo = newCombo
-            onChanged(newCombo)
-            stopRecording()
+            onRecord(HotKeyCombo(keyCode: UInt32(event.keyCode), modifiers: modifiers))
+            self.stop()
             return nil
         }
     }
 
-    private func stopRecording() {
-        isRecording = false
-        if let monitor {
-            NSEvent.removeMonitor(monitor)
-            self.monitor = nil
+    func stop() {
+        guard action != nil else { return }
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        action = nil
+        restoreHotKeys?()
+        restoreHotKeys = nil
+    }
+}
+
+struct HotKeyRecorderButton: View {
+    let combo: HotKeyCombo?
+    let isRecording: Bool
+    let action: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let p = MD3Palette(colorScheme)
+        Button(action: action) {
+            Text(isRecording ? "按下新快捷键…" : combo?.displayString ?? "录制快捷键")
+                .font(.system(size: 12, weight: .medium, design: .rounded))
+                .foregroundStyle(isRecording ? p.onPrimaryContainer : combo == nil ? p.onSurfaceMuted : p.onSurface)
+                .frame(minWidth: 96, minHeight: 28)
+                .padding(.horizontal, 8)
+                .background(isRecording ? p.primaryContainer : p.surfaceContainerLow, in: RoundedRectangle(cornerRadius: 8))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8).strokeBorder(isRecording ? p.primary : p.outlineVariant)
+                }
         }
+        .buttonStyle(.plain)
     }
 }

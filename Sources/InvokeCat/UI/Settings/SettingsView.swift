@@ -1,5 +1,4 @@
 import AppKit
-import Carbon
 import Combine
 import InvokeCatCore
 import SwiftUI
@@ -7,6 +6,7 @@ import UniformTypeIdentifiers
 
 enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case general
+    case shortcuts
     case inputSource
     case automation
     case cleanMode
@@ -21,6 +21,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     var title: String {
         switch self {
         case .general: return "通用"
+        case .shortcuts: return "快捷键"
         case .inputSource: return "输入法"
         case .automation: return "自动化"
         case .cleanMode: return "清洁模式"
@@ -34,7 +35,8 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
 
     var subtitle: String {
         switch self {
-        case .general: return "全局快捷键、默认语言与辅助功能权限"
+        case .general: return "默认语言、开机启动、辅助功能权限与软件更新"
+        case .shortcuts: return "在同一处设置启动器、剪切板、划词和应用窗口的全局快捷键"
         case .inputSource: return "按应用自动切换输入法，并可指定其他应用的默认输入法"
         case .automation: return "指定 Wi-Fi 下自动静音勾选的输出设备，以及耳机连接自动调节音量"
         case .cleanMode: return "全屏黑屏并锁定键盘与媒体键，方便擦拭键盘与屏幕"
@@ -49,6 +51,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     var iconName: String {
         switch self {
         case .general: return "gearshape"
+        case .shortcuts: return "command"
         case .inputSource: return "keyboard"
         case .automation: return "bolt"
         case .cleanMode: return "sparkles"
@@ -63,6 +66,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     var activeIconName: String {
         switch self {
         case .general: return "gearshape.fill"
+        case .shortcuts: return "command.circle.fill"
         case .inputSource: return "keyboard.fill"
         case .automation: return "bolt.fill"
         case .cleanMode: return "sparkles"
@@ -93,8 +97,6 @@ struct SettingsView: View {
     @State private var newExcludedBundleID = ""
     @State private var selectedAppToAddRule = ""
     @State private var selectedSourceToAddRule = ""
-    @State private var selectedAppToAddFocusRule = ""
-    @State private var newAppFocusHotKey = HotKeyCombo(keyCode: UInt32(kVK_ANSI_T), modifiers: UInt32(controlKey | cmdKey))
     @State private var newMuteSSID = ""
     @State private var newUnmuteSSID = ""
     @State private var expandedChannelID: UUID?
@@ -143,16 +145,6 @@ struct SettingsView: View {
         Binding(
             get: { store.data.resolvedSelectionLongPressMs },
             set: { store.data.selectionLongPressMs = $0 }
-        )
-    }
-
-    private var selectionHotKeyBinding: Binding<HotKeyCombo> {
-        Binding(
-            get: { store.data.resolvedSelectionHotKey },
-            set: {
-                store.data.selectionHotKey = $0
-                onHotKeysChanged()
-            }
         )
     }
 
@@ -205,8 +197,8 @@ struct SettingsView: View {
     // MARK: - Material Design 3 Navigation Drawer
 
     private func navigationDrawer(_ p: MD3Palette) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Spacer().frame(height: 44)
+        VStack(alignment: .leading, spacing: 2) {
+            Spacer().frame(height: 40)
 
             HStack(spacing: 9) {
                 ZStack {
@@ -304,35 +296,34 @@ struct SettingsView: View {
 
             MD3Divider()
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    switch selectedTab {
-                    case .general:
-                        generalContent(p)
-                    case .inputSource:
-                        inputSourceContent(p)
-                    case .automation:
-                        automationContent(p)
-                    case .cleanMode:
-                        cleanModeContent(p)
-                    case .snippets:
-                        snippetsContent(p)
-                    case .selection:
-                        selectionContent(p)
-                    case .translation:
-                        translationContent(p)
-                    case .clipboard:
-                        clipboardContent(p)
-                    case .sync:
-                        cloudSyncContent(p)
-                    }
-                }
-                .padding(.horizontal, 24)
-                .padding(.vertical, 16)
+            switch selectedTab {
+            case .general: settingsPage { generalContent(p) }
+            case .shortcuts:
+                ShortcutSettingsView(
+                    store: store, appSearch: appSearch, p: p,
+                    showSelection: { selectedTab = .selection },
+                    onHotKeysChanged: onHotKeysChanged
+                )
+            case .inputSource: settingsPage { inputSourceContent(p) }
+            case .automation: settingsPage { automationContent(p) }
+            case .cleanMode: settingsPage { cleanModeContent(p) }
+            case .snippets: settingsPage { snippetsContent(p) }
+            case .selection: settingsPage { selectionContent(p) }
+            case .translation: settingsPage { translationContent(p) }
+            case .clipboard: settingsPage { clipboardContent(p) }
+            case .sync: settingsPage { cloudSyncContent(p) }
             }
-            .scrollIndicators(.never)
         }
         .background(p.surface)
+    }
+
+    private func settingsPage<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14, content: content)
+                .padding(.horizontal, 24)
+                .padding(.vertical, 16)
+        }
+        .scrollIndicators(.never)
     }
 
     // MARK: - General Content
@@ -368,39 +359,6 @@ struct SettingsView: View {
                         }
                 }
             }
-
-            MD3SettingsCard(title: "全局快捷键", p: p) {
-                MD3SettingsRow(title: "呼出主启动器", p: p) {
-                    HotKeyRecorderButton(combo: $store.data.launcherHotKey) { _ in
-                        onHotKeysChanged()
-                    }
-                }
-
-                MD3Divider()
-
-                MD3SettingsRow(title: "呼出剪切板历史", p: p) {
-                    HotKeyRecorderButton(combo: $store.data.clipboardHotKey) { _ in
-                        onHotKeysChanged()
-                    }
-                }
-
-                MD3Divider()
-
-                HStack {
-                    Text("点击胶囊后按下新组合键即可修改，Esc 取消")
-                        .font(.system(size: 11))
-                        .foregroundStyle(p.onSurfaceMuted)
-                    Spacer()
-                    Button("恢复默认") {
-                        store.data.launcherHotKey = .defaultLauncher
-                        store.data.clipboardHotKey = .defaultClipboard
-                        onHotKeysChanged()
-                    }
-                    .buttonStyle(MD3OutlinedButtonStyle())
-                }
-            }
-
-            appFocusHotKeyCard(p)
 
             MD3SettingsCard(title: "辅助功能权限", p: p) {
                 HStack(spacing: 12) {
@@ -616,140 +574,6 @@ struct SettingsView: View {
                 inputSourceManager.setDefaultSource(newValue.isEmpty ? nil : newValue)
             }
         )
-    }
-
-    // MARK: - App Focus Hotkeys (in General -> Shortcut settings)
-
-    private func appFocusHotKeyCard(_ p: MD3Palette) -> some View {
-        let rules = store.data.resolvedAppFocusRules
-        let existingBundleIDs = Set(rules.map(\.bundleID))
-        var seen = Set<String>()
-        let appOptions: [MD3DropdownOption<String>] = [MD3DropdownOption("", title: "选择应用…")] + appSearch.apps
-            .compactMap { entry -> MD3DropdownOption<String>? in
-                let bundleID = entry.bundleID
-                guard !bundleID.isEmpty,
-                      bundleID != Bundle.main.bundleIdentifier,
-                      !existingBundleIDs.contains(bundleID),
-                      seen.insert(bundleID).inserted else {
-                    return nil
-                }
-                return MD3DropdownOption(bundleID, title: entry.displayName)
-            }
-            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-
-        let reserved = Set(([store.data.launcherHotKey, store.data.clipboardHotKey, store.data.selectionHotKey] as [HotKeyCombo?]).compactMap { $0 })
-        let existingCombos = Set(rules.map(\.hotKey))
-        let canAdd = !selectedAppToAddFocusRule.isEmpty
-            && !reserved.contains(newAppFocusHotKey)
-            && !existingCombos.contains(newAppFocusHotKey)
-
-        return MD3SettingsCard(title: "应用窗口呼出与聚焦快捷键", p: p) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("按下后：应用未运行则启动；不在前台则唤醒聚焦；已在前台则隐藏。新增时请自行录制快捷键（不可与上方启动器/剪切板快捷键或已有规则重复）。")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(p.onSurfaceMuted)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                HStack(spacing: 8) {
-                    MD3Dropdown(
-                        selection: $selectedAppToAddFocusRule,
-                        options: appOptions,
-                        width: 175
-                    )
-                    HotKeyRecorderButton(combo: $newAppFocusHotKey) { _ in }
-                    Button("添加") {
-                        addAppFocusRule(bundleID: selectedAppToAddFocusRule, combo: newAppFocusHotKey)
-                    }
-                    .buttonStyle(MD3FilledButtonStyle())
-                    .disabled(!canAdd)
-                    Spacer()
-                }
-
-                if reserved.contains(newAppFocusHotKey) || existingCombos.contains(newAppFocusHotKey) {
-                    Text("快捷键 \(newAppFocusHotKey.displayString) 已被占用，请点击上方快捷键胶囊重新录制后再添加。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(p.warning)
-                }
-
-                if rules.isEmpty {
-                    Text("暂未添加应用呼出规则")
-                        .font(.system(size: 12))
-                        .foregroundStyle(p.onSurfaceMuted)
-                }
-
-                ForEach(Array(rules.enumerated()), id: \.element.id) { index, rule in
-                    if index > 0 { MD3Divider() }
-                    HStack(spacing: 10) {
-                        let info = resolveAppInfo(for: rule.bundleID)
-                        Image(nsImage: info.icon)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .frame(width: 24, height: 24)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(rule.appName.isEmpty ? info.name : rule.appName)
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(p.onSurface)
-                            Text(rule.bundleID)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(p.onSurfaceMuted)
-                        }
-                        Spacer()
-                        HotKeyRecorderButton(combo: Binding(
-                            get: { rule.hotKey },
-                            set: { newCombo in
-                                var next = rules
-                                guard next.indices.contains(index) else { return }
-                                next[index].hotKey = newCombo
-                                store.data.appFocusRules = next
-                                onHotKeysChanged()
-                            }
-                        )) { _ in
-                            onHotKeysChanged()
-                        }
-                        Button {
-                            var next = rules
-                            next.remove(at: index)
-                            store.data.appFocusRules = next
-                            onHotKeysChanged()
-                        } label: {
-                            Image(systemName: "trash")
-                                .font(.system(size: 12))
-                                .foregroundStyle(p.error)
-                        }
-                        .buttonStyle(.plain)
-                        .help("删除此规则")
-                    }
-                }
-
-                if hasFocusHotKeyConflict(rules, reserved: reserved) {
-                    Text("注意：已有规则中存在重复快捷键，重复项不会生效，请修改。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(p.warning)
-                }
-            }
-            .padding(.vertical, 4)
-        }
-    }
-
-    private func hasFocusHotKeyConflict(_ rules: [AppFocusHotKeyRule], reserved: Set<HotKeyCombo>) -> Bool {
-        var seen = reserved
-        for rule in rules {
-            if !seen.insert(rule.hotKey).inserted {
-                return true
-            }
-        }
-        return false
-    }
-
-    private func addAppFocusRule(bundleID: String, combo: HotKeyCombo) {
-        guard !bundleID.isEmpty else { return }
-        let entry = appSearch.apps.first(where: { $0.bundleID == bundleID })
-        let name = entry?.displayName ?? InputSourceManager.appName(for: bundleID)
-        var rules = store.data.resolvedAppFocusRules
-        rules.append(AppFocusHotKeyRule(bundleID: bundleID, appName: name, hotKey: combo))
-        store.data.appFocusRules = rules
-        selectedAppToAddFocusRule = ""
-        onHotKeysChanged()
     }
 
     // MARK: - Automation Content (Wi-Fi Speaker Mute & Headset Volume)
@@ -1681,9 +1505,10 @@ struct SettingsView: View {
                     MD3Divider()
 
                     MD3SettingsRow(title: "划词触发快捷键", subtitle: "选中文本后按下立即弹出浮窗", p: p) {
-                        HotKeyRecorderButton(combo: selectionHotKeyBinding) { _ in
-                            onHotKeysChanged()
+                        Button("\(store.data.resolvedSelectionHotKey.displayString) · 前往快捷键") {
+                            selectedTab = .shortcuts
                         }
+                        .buttonStyle(MD3OutlinedButtonStyle())
                     }
                 }
 
