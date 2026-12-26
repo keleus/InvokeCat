@@ -24,6 +24,11 @@ enum LauncherResultItem: Identifiable, Equatable {
     case openSettings(tab: SettingsTab, title: String, subtitle: String)
     case app(AppEntry)
 
+    var isAppResult: Bool {
+        if case .app = self { return true }
+        return false
+    }
+
     var id: String {
         switch self {
         case .chineseNumeral(let kind, _, _): return "cn:\(kind)"
@@ -246,15 +251,19 @@ final class LauncherViewModel: ObservableObject {
                 (.openSnippets, "常用词与备忘"),
                 (.enterCleanMode, "清洁模式")
             ]
-            for (builtIn, title) in builtIns {
-                candidates.append((builtIn, title, usage.frecencyScore(for: builtIn.id, now: now)))
-            }
             for app in AppSearchService.shared.apps {
                 let item: LauncherResultItem = .app(app)
                 candidates.append((item, app.displayName, usage.frecencyScore(for: item.id, now: now)))
             }
+            for (builtIn, title) in builtIns {
+                candidates.append((builtIn, title, usage.frecencyScore(for: builtIn.id, now: now)))
+            }
 
+            // Apps always take the front rows; built-in tools sit at the bottom of the idle list.
             candidates.sort { lhs, rhs in
+                let lIsBuiltIn = !lhs.item.isAppResult
+                let rIsBuiltIn = !rhs.item.isAppResult
+                if lIsBuiltIn != rIsBuiltIn { return !lIsBuiltIn }
                 if lhs.frecency != rhs.frecency { return lhs.frecency > rhs.frecency }
                 return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
             }
@@ -412,12 +421,20 @@ final class LauncherViewModel: ObservableObject {
             ), source: prefixPayload))
         }
 
-        // 3. Direct Snippets search in main launcher
-        let matchedSnippets = SnippetStore.shared.search(query: trimmed).prefix(6)
-        items.append(contentsOf: matchedSnippets.map { .snippet($0) })
-
-        // 4. Unified frequency-ranked Apps & Built-in Features
+        // 3 & 4. Unified pool where installed apps outrank snippets, built-in tools and settings pages.
         var launchCandidates: [(item: LauncherResultItem, title: String, score: Int, frecency: Double)] = []
+
+        let matchedSnippets = SnippetStore.shared.search(query: trimmed).prefix(LauncherRankingPolicy.snippetMaxResults)
+        for snippet in matchedSnippets {
+            let raw = snippet.matchScore(for: trimmed) ?? 700
+            let item: LauncherResultItem = .snippet(snippet)
+            launchCandidates.append((
+                item,
+                snippet.displayTitle,
+                LauncherRankingPolicy.adjustedSnippetScore(rawScore: raw),
+                Double(snippet.useCount) * 10.0
+            ))
+        }
 
         if directCN == nil,
            let score = bestKeywordScore(
@@ -425,7 +442,8 @@ final class LauncherViewModel: ObservableObject {
                candidates: ["大写数字", "大写", "转大写", "金额", "人民币", "rmb", "numeral"]
            ) {
             let item: LauncherResultItem = .openChineseNumeral
-            launchCandidates.append((item, "大写数字", score + usage.searchBoost(for: item.id, now: now), usage.frecencyScore(for: item.id, now: now)))
+            let s = LauncherRankingPolicy.adjustedBuiltInScore(rawScore: score, usageBoost: usage.searchBoost(for: item.id, now: now))
+            launchCandidates.append((item, "大写数字", s, usage.frecencyScore(for: item.id, now: now)))
         }
 
         if let score = bestKeywordScore(
@@ -433,7 +451,8 @@ final class LauncherViewModel: ObservableObject {
             candidates: ["时间转换", "时间", "时间戳", "日期", "日期转换", "timestamp", "time", "date", "ts", "sj", "sjc"]
         ) {
             let item: LauncherResultItem = .openTimeConverter
-            launchCandidates.append((item, "时间转换", score + usage.searchBoost(for: item.id, now: now), usage.frecencyScore(for: item.id, now: now)))
+            let s = LauncherRankingPolicy.adjustedBuiltInScore(rawScore: score, usageBoost: usage.searchBoost(for: item.id, now: now))
+            launchCandidates.append((item, "时间转换", s, usage.frecencyScore(for: item.id, now: now)))
         }
 
         if let score = bestKeywordScore(
@@ -441,7 +460,8 @@ final class LauncherViewModel: ObservableObject {
             candidates: ["剪切板历史", "剪切板", "剪贴板历史", "剪贴板", "历史", "cb", "clip", "clipboard"]
         ) {
             let item: LauncherResultItem = .openClipboard
-            launchCandidates.append((item, "剪切板历史", score + usage.searchBoost(for: item.id, now: now), usage.frecencyScore(for: item.id, now: now)))
+            let s = LauncherRankingPolicy.adjustedBuiltInScore(rawScore: score, usageBoost: usage.searchBoost(for: item.id, now: now))
+            launchCandidates.append((item, "剪切板历史", s, usage.frecencyScore(for: item.id, now: now)))
         }
 
         if let score = bestKeywordScore(
@@ -449,7 +469,8 @@ final class LauncherViewModel: ObservableObject {
             candidates: ["常用词与备忘", "常用词", "常用语", "备忘录", "备忘", "银行卡", "卡号", "密码", "密钥", "snippet", "snippets", "memo", "vault", "card", "key"]
         ) {
             let item: LauncherResultItem = .openSnippets
-            launchCandidates.append((item, "常用词与备忘", score + usage.searchBoost(for: item.id, now: now), usage.frecencyScore(for: item.id, now: now)))
+            let s = LauncherRankingPolicy.adjustedBuiltInScore(rawScore: score, usageBoost: usage.searchBoost(for: item.id, now: now))
+            launchCandidates.append((item, "常用词与备忘", s, usage.frecencyScore(for: item.id, now: now)))
         }
 
         if let score = bestKeywordScore(
@@ -457,13 +478,15 @@ final class LauncherViewModel: ObservableObject {
             candidates: ["清洁模式", "清洁", "锁屏", "锁键盘", "擦键盘", "清灰", "clean", "cleanmode", "lock"]
         ) {
             let item: LauncherResultItem = .enterCleanMode
-            launchCandidates.append((item, "清洁模式", score + usage.searchBoost(for: item.id, now: now), usage.frecencyScore(for: item.id, now: now)))
+            let s = LauncherRankingPolicy.adjustedBuiltInScore(rawScore: score, usageBoost: usage.searchBoost(for: item.id, now: now))
+            launchCandidates.append((item, "清洁模式", s, usage.frecencyScore(for: item.id, now: now)))
         }
 
         if let matched = matchedSettingsItem(for: trimmed) {
             let settingsItem = matched.item
             if case .openSettings(_, let title, _) = settingsItem {
-                launchCandidates.append((settingsItem, title, matched.score + usage.searchBoost(for: settingsItem.id, now: now), usage.frecencyScore(for: settingsItem.id, now: now)))
+                let s = LauncherRankingPolicy.adjustedSettingsScore(rawScore: matched.score, usageBoost: usage.searchBoost(for: settingsItem.id, now: now))
+                launchCandidates.append((settingsItem, title, s, usage.frecencyScore(for: settingsItem.id, now: now)))
             }
         }
 
@@ -1160,50 +1183,58 @@ final class LauncherViewModel: ObservableObject {
             (
                 .openSettings(
                     tab: .sync,
-                    title: "InvokeCat 端到端加密云同步",
-                    subtitle: "通过 iCloud Drive 或自定义目录同步偏好设置与加密常用词"
+                    title: "云同步设置",
+                    subtitle: "iCloud 或自定义目录加密同步"
                 ),
-                ["云同步", "同步", "端到端加密云同步", "icloud", "sync", "cloudsync"]
+                ["云同步", "云同步设置", "同步", "端到端加密云同步", "icloud", "sync", "cloudsync"]
             ),
             (
                 .openSettings(
                     tab: .cleanMode,
-                    title: "InvokeCat 清洁模式设置",
-                    subtitle: "独立清洁模式入口、权限状态与退出说明"
+                    title: "清洁模式设置",
+                    subtitle: "清洁模式说明与权限"
                 ),
-                ["清洁模式设置", "清洁设置", "清洁模式", "cleanmode", "cleanmodesettings", "cleansettings"]
+                ["清洁模式设置", "清洁设置", "cleanmode", "cleanmodesettings", "cleansettings"]
             ),
             (
                 .openSettings(
                     tab: .inputSource,
-                    title: "InvokeCat 输入法设置",
-                    subtitle: "配置按应用自动切换输入法规则与默认输入法"
+                    title: "输入法设置",
+                    subtitle: "按应用切换输入法与默认输入法"
                 ),
                 ["输入法", "输入法设置", "默认输入法", "切换输入法", "ime", "input", "inputsource", "inputprimary"]
             ),
             (
                 .openSettings(
                     tab: .selection,
-                    title: "InvokeCat 划词设置",
-                    subtitle: "配置鼠标划词开关、弹出样式（智能展开 / 小气泡）与排除应用"
+                    title: "划词设置",
+                    subtitle: "鼠标划词开关、触发方式与排除应用"
                 ),
                 ["划词", "划词设置", "鼠标划词", "selection"]
             ),
             (
                 .openSettings(
                     tab: .translation,
-                    title: "InvokeCat 翻译渠道设置",
-                    subtitle: "配置系统词典、Google 翻译与 OpenAI 兼容大模型 API"
+                    title: "翻译设置",
+                    subtitle: "词典、Google、Bilibili 与大模型渠道"
                 ),
-                ["翻译", "翻译渠道设置", "大模型", "词典", "llm", "translate", "api", "openai", "deepseek"]
+                ["翻译", "翻译设置", "翻译渠道设置", "大模型", "词典", "llm", "translate", "api", "openai", "deepseek"]
+            ),
+            (
+                .openSettings(
+                    tab: .automation,
+                    title: "自动化设置",
+                    subtitle: "Wi-Fi 自动静音输出设备与耳机自动音量"
+                ),
+                ["自动化", "自动化设置", "wifi", "wi-fi", "自动静音", "扬声器静音", "耳机音量"]
             ),
             (
                 .openSettings(
                     tab: .general,
-                    title: "InvokeCat 偏好设置与快捷键",
-                    subtitle: "修改全局快捷键、辅助功能权限、开机启动与目标语言 (⌘,)"
+                    title: "应用设置",
+                    subtitle: "快捷键、权限、开机启动与软件更新 (⌘,)"
                 ),
-                ["设置", "偏好设置", "快捷键", "热键", "settings", "setting", "preferences", "pref", "config", "hotkey", "shortcut"]
+                ["设置", "应用设置", "偏好设置", "快捷键", "热键", "应用呼出", "窗口呼出", "窗口聚焦", "settings", "setting", "preferences", "pref", "config", "hotkey", "shortcut"]
             )
         ]
 

@@ -1694,4 +1694,75 @@ final class InvokeCatCoreTests: XCTestCase {
         decodedPayload.apply(to: &legacyTarget)
         XCTAssertEqual(legacyTarget.resolvedClipboardRetentionPeriod, .forever)
     }
+
+    // MARK: - Automation (Hammerspoon Integration) Settings Tests
+
+    func testAutomationDefaultsAndLegacyDecoding() throws {
+        let settings = AppSettingsData()
+        XCTAssertEqual(settings.resolvedAppFocusRules.count, 1)
+        XCTAssertEqual(settings.resolvedAppFocusRules.first?.bundleID, "com.superlogical.rex")
+        XCTAssertEqual(settings.resolvedAppFocusRules.first?.hotKey.displayString, "⌃⌘T")
+        XCTAssertTrue(settings.resolvedWifiSpeakerMuteEnabled)
+        XCTAssertEqual(settings.resolvedWifiMuteSSIDs, ["Deepvision"])
+        XCTAssertEqual(settings.resolvedWifiUnmuteSSIDs, ["Celeus"])
+        XCTAssertEqual(settings.resolvedWifiRestoreVolume, 50)
+
+        // Legacy settings JSON missing new keys decodes cleanly and gets defaults
+        let baseData = try JSONEncoder().encode(AppSettingsData())
+        var legacyDict = try XCTUnwrap(try JSONSerialization.jsonObject(with: baseData) as? [String: Any])
+        XCTAssertTrue(settings.resolvedAudioDeviceVolumeEnabled)
+        XCTAssertEqual(settings.resolvedAudioDeviceVolumeKeyword, "Celeus AirPods")
+        XCTAssertEqual(settings.resolvedAudioDeviceVolumeLevel, 30)
+        XCTAssertNil(settings.wifiTargetDeviceUIDs)
+
+        for key in ["appFocusRules", "wifiSpeakerMuteEnabled", "wifiMuteSSIDs", "wifiUnmuteSSIDs", "wifiRestoreVolume", "wifiTargetDeviceUIDs", "audioDeviceVolumeEnabled", "audioDeviceVolumeKeyword", "audioDeviceVolumeLevel"] {
+            legacyDict.removeValue(forKey: key)
+        }
+        let raw = try JSONSerialization.data(withJSONObject: legacyDict)
+        let decoded = try JSONDecoder().decode(AppSettingsData.self, from: raw)
+        XCTAssertEqual(decoded.resolvedAppFocusRules, [AppFocusHotKeyRule.defaultRex])
+        XCTAssertEqual(decoded.resolvedWifiMuteSSIDs, ["Deepvision"])
+        XCTAssertEqual(decoded.resolvedWifiRestoreVolume, 50)
+        XCTAssertNil(decoded.wifiTargetDeviceUIDs)
+        XCTAssertEqual(decoded.resolvedAudioDeviceVolumeLevel, 30)
+
+        var multiTarget = decoded
+        multiTarget.wifiTargetDeviceUIDs = ["BuiltInSpeakerDevice", "61A9A127-0000-0000-0423-0104B53C2278"]
+        multiTarget.audioDeviceVolumeLevel = 135
+        XCTAssertEqual(multiTarget.wifiTargetDeviceUIDs?.count, 2)
+        XCTAssertEqual(multiTarget.resolvedAudioDeviceVolumeLevel, 100)
+
+        // Local-only automation fields must NOT leak into cloud sync payload
+        var mutable = decoded
+        mutable.appFocusRules = []
+        mutable.wifiSpeakerMuteEnabled = false
+        let payload = mutable.extractSyncableSettings()
+        var remote = AppSettingsData()
+        remote.appFocusRules = [AppFocusHotKeyRule.defaultRex]
+        remote.wifiSpeakerMuteEnabled = true
+        payload.apply(to: &remote)
+        XCTAssertEqual(remote.appFocusRules, [AppFocusHotKeyRule.defaultRex])
+        XCTAssertEqual(remote.wifiSpeakerMuteEnabled, true)
+    }
+
+    func testSSIDListParsing() {
+        XCTAssertEqual(AppSettingsData.parseSSIDList("Deepvision, Celeus，HomeWiFi\nGuest; 5G"), ["Deepvision", "Celeus", "HomeWiFi", "Guest", "5G"])
+        XCTAssertEqual(AppSettingsData.parseSSIDList("  "), [])
+        XCTAssertEqual(AppSettingsData.parseSSIDList(""), [])
+    }
+
+    func testLauncherRankingPolicyDemotesBuiltInsBelowApps() {
+        // Exact keyword "设置" (1000) for InvokeCat settings must lose to a System Settings app match (~714 + boost).
+        let settingsScore = LauncherRankingPolicy.adjustedSettingsScore(rawScore: 1000, usageBoost: 200)
+        let appSystemSettingsScore = 714 + 98
+        XCTAssertLessThan(settingsScore, appSystemSettingsScore)
+
+        // Built-in snippet/memo entry must lose to an app match on the same exact keyword
+        let builtinScore = LauncherRankingPolicy.adjustedBuiltInScore(rawScore: 1000, usageBoost: 260)
+        XCTAssertLessThan(builtinScore, 1000)
+
+        // Exact trigger keyword for a snippet (1250) can still compete when it is a strong unique match
+        let exactKeywordSnippet = LauncherRankingPolicy.adjustedSnippetScore(rawScore: 1250)
+        XCTAssertGreaterThan(exactKeywordSnippet, 800)
+    }
 }

@@ -56,7 +56,8 @@ final class HotKeyManager {
         )
     }
 
-    func register(id: UInt32, combo: HotKeyCombo, handler: @escaping () -> Void) {
+    @discardableResult
+    func register(id: UInt32, combo: HotKeyCombo, handler: @escaping () -> Void) -> Bool {
         unregister(id: id)
         var hotKeyRef: EventHotKeyRef?
         let hotKeyID = EventHotKeyID(signature: signature, id: id)
@@ -71,8 +72,10 @@ final class HotKeyManager {
         if status == noErr, let ref = hotKeyRef {
             hotKeyRefs[id] = ref
             handlers[id] = handler
+            return true
         } else {
             NSLog("[InvokeCat] Failed to register hotkey \(combo.displayString), status=\(status)")
+            return false
         }
     }
 

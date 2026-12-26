@@ -190,6 +190,26 @@ public enum SelectionMouseButton: Int, Codable, CaseIterable, Identifiable, Send
     }
 }
 
+public struct AppFocusHotKeyRule: Identifiable, Codable, Equatable, Hashable, Sendable {
+    public var id: UUID
+    public var bundleID: String
+    public var appName: String
+    public var hotKey: HotKeyCombo
+
+    public init(id: UUID = UUID(), bundleID: String, appName: String, hotKey: HotKeyCombo) {
+        self.id = id
+        self.bundleID = bundleID
+        self.appName = appName
+        self.hotKey = hotKey
+    }
+
+    public static let defaultRex = AppFocusHotKeyRule(
+        bundleID: "com.superlogical.rex",
+        appName: "Rex",
+        hotKey: HotKeyCombo(keyCode: UInt32(kVK_ANSI_T), modifiers: UInt32(controlKey | cmdKey))
+    )
+}
+
 public struct LLMChannelConfig: Identifiable, Codable, Equatable, Hashable, Sendable {
     public static let defaultPrompt = "你是一个精准、简洁的翻译和词典助手。将用户提供的文本准确翻译为目标语言；如果是单个单词或短语，请给出音标（如有）、常见词性与释义以及 1 个简短例句。不要输出多余寒暄。"
 
@@ -315,7 +335,57 @@ public struct AppSettingsData: Codable, Equatable, Sendable {
     // Updates (local-only preference)
     public var autoCheckUpdates: Bool? = true
 
+    // Automation (local-only: migrated from Hammerspoon; never synced)
+    public var appFocusRules: [AppFocusHotKeyRule]? = nil
+    public var wifiSpeakerMuteEnabled: Bool? = true
+    public var wifiMuteSSIDs: String? = "Deepvision"
+    public var wifiUnmuteSSIDs: String? = "Celeus"
+    public var wifiRestoreVolume: Int? = 50
+    /// CoreAudio DeviceUID strings of output devices selected for Wi-Fi mute; `nil` = default built-in outputs.
+    public var wifiTargetDeviceUIDs: [String]? = nil
+    public var audioDeviceVolumeEnabled: Bool? = true
+    public var audioDeviceVolumeKeyword: String? = "Celeus AirPods"
+    public var audioDeviceVolumeLevel: Int? = 30
+
     public init() {}
+
+    public var resolvedAudioDeviceVolumeEnabled: Bool {
+        audioDeviceVolumeEnabled ?? true
+    }
+
+    public var resolvedAudioDeviceVolumeKeyword: String {
+        audioDeviceVolumeKeyword ?? "Celeus AirPods"
+    }
+
+    public var resolvedAudioDeviceVolumeLevel: Int {
+        min(100, max(0, audioDeviceVolumeLevel ?? 30))
+    }
+
+    public var resolvedAppFocusRules: [AppFocusHotKeyRule] {
+        appFocusRules ?? [AppFocusHotKeyRule.defaultRex]
+    }
+
+    public var resolvedWifiSpeakerMuteEnabled: Bool {
+        wifiSpeakerMuteEnabled ?? true
+    }
+
+    public var resolvedWifiMuteSSIDs: [String] {
+        Self.parseSSIDList(wifiMuteSSIDs ?? "Deepvision")
+    }
+
+    public var resolvedWifiUnmuteSSIDs: [String] {
+        Self.parseSSIDList(wifiUnmuteSSIDs ?? "Celeus")
+    }
+
+    public var resolvedWifiRestoreVolume: Int {
+        min(100, max(0, wifiRestoreVolume ?? 50))
+    }
+
+    public static func parseSSIDList(_ raw: String) -> [String] {
+        raw.split(whereSeparator: { $0 == "," || $0 == "，" || $0 == "\n" || $0 == ";" || $0 == "；" })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
 
     public var resolvedSurfaceStyle: WindowSurfaceStyle {
         surfaceStyle ?? .solid

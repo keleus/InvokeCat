@@ -19,9 +19,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.7</string>
+    <string>1.0.8</string>
     <key>CFBundleVersion</key>
-    <string>8</string>
+    <string>9</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.productivity</string>
     <key>LSMinimumSystemVersion</key>
@@ -34,5 +34,9 @@
     <string>NSApplication</string>
     <key>NSAccessibilityUsageDescription</key>
     <string>InvokeCat 需要辅助功能权限以监听划词选中文本、读取选中内容及快速粘贴剪切板记录。</string>
+    <key>NSLocationUsageDescription</key>
+    <string>InvokeCat 需要定位权限以读取当前 Wi-Fi 名称（SSID），用于连接指定 Wi-Fi 时自动静音内建扬声器。</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>InvokeCat 需要定位权限以读取当前 Wi-Fi 名称（SSID），用于连接指定 Wi-Fi 时自动静音内建扬声器。</string>
 </dict>
 </plist>

@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import Combine
 import InvokeCatCore
 import SwiftUI
@@ -7,6 +8,7 @@ import UniformTypeIdentifiers
 enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case general
     case inputSource
+    case automation
     case cleanMode
     case snippets
     case selection
@@ -20,6 +22,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .general: return "通用"
         case .inputSource: return "输入法"
+        case .automation: return "自动化"
         case .cleanMode: return "清洁模式"
         case .snippets: return "常用词"
         case .selection: return "划词"
@@ -33,6 +36,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .general: return "全局快捷键、默认语言与辅助功能权限"
         case .inputSource: return "按应用自动切换输入法，并可指定其他应用的默认输入法"
+        case .automation: return "指定 Wi-Fi 下自动静音勾选的输出设备，以及耳机连接自动调节音量"
         case .cleanMode: return "全屏黑屏并锁定键盘与媒体键，方便擦拭键盘与屏幕"
         case .snippets: return "本地 AES-256-GCM 加密存储银行卡、API Key 与备忘，主启动器可直接搜索"
         case .selection: return "触发方式（悬停 / 点击 / 鼠标长按 / 快捷键）与按应用禁用"
@@ -46,6 +50,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .general: return "gearshape"
         case .inputSource: return "keyboard"
+        case .automation: return "bolt"
         case .cleanMode: return "sparkles"
         case .snippets: return "lock.shield"
         case .selection: return "cursorarrow.click.2"
@@ -59,6 +64,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .general: return "gearshape.fill"
         case .inputSource: return "keyboard.fill"
+        case .automation: return "bolt.fill"
         case .cleanMode: return "sparkles"
         case .snippets: return "lock.shield.fill"
         case .selection: return "cursorarrow.click.2"
@@ -77,6 +83,7 @@ struct SettingsView: View {
     @ObservedObject var clipboardManager = ClipboardManager.shared
     @ObservedObject var cloudSync = CloudSyncManager.shared
     @ObservedObject var updateManager = UpdateManager.shared
+    @ObservedObject var wifiSpeaker = WiFiSpeakerController.shared
     @Binding var selectedTab: SettingsTab
     let onHotKeysChanged: () -> Void
 
@@ -86,6 +93,8 @@ struct SettingsView: View {
     @State private var newExcludedBundleID = ""
     @State private var selectedAppToAddRule = ""
     @State private var selectedSourceToAddRule = ""
+    @State private var selectedAppToAddFocusRule = ""
+    @State private var newAppFocusHotKey = HotKeyCombo(keyCode: UInt32(kVK_ANSI_T), modifiers: UInt32(controlKey | cmdKey))
     @State private var expandedChannelID: UUID?
     @State private var testingChannelID: UUID?
     @State private var channelTestResults: [UUID: String] = [:]
@@ -187,6 +196,7 @@ struct SettingsView: View {
             isAXTrusted = AccessibilityHelper.isTrusted
             inputSourceManager.refreshAvailableSources()
             cloudSync.refreshFolderMetadata()
+            wifiSpeaker.refreshAvailableDevices()
         }
     }
 
@@ -299,6 +309,8 @@ struct SettingsView: View {
                         generalContent(p)
                     case .inputSource:
                         inputSourceContent(p)
+                    case .automation:
+                        automationContent(p)
                     case .cleanMode:
                         cleanModeContent(p)
                     case .snippets:
@@ -385,6 +397,8 @@ struct SettingsView: View {
                     .buttonStyle(MD3OutlinedButtonStyle())
                 }
             }
+
+            appFocusHotKeyCard(p)
 
             MD3SettingsCard(title: "辅助功能权限", p: p) {
                 HStack(spacing: 12) {
@@ -600,6 +614,355 @@ struct SettingsView: View {
                 inputSourceManager.setDefaultSource(newValue.isEmpty ? nil : newValue)
             }
         )
+    }
+
+    // MARK: - App Focus Hotkeys (in General -> Shortcut settings)
+
+    private func appFocusHotKeyCard(_ p: MD3Palette) -> some View {
+        let rules = store.data.resolvedAppFocusRules
+        let existingBundleIDs = Set(rules.map(\.bundleID))
+        var seen = Set<String>()
+        let appOptions: [MD3DropdownOption<String>] = [MD3DropdownOption("", title: "选择应用…")] + appSearch.apps
+            .compactMap { entry -> MD3DropdownOption<String>? in
+                let bundleID = entry.bundleID
+                guard !bundleID.isEmpty,
+                      bundleID != Bundle.main.bundleIdentifier,
+                      !existingBundleIDs.contains(bundleID),
+                      seen.insert(bundleID).inserted else {
+                    return nil
+                }
+                return MD3DropdownOption(bundleID, title: entry.displayName)
+            }
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+
+        let reserved = Set(([store.data.launcherHotKey, store.data.clipboardHotKey, store.data.selectionHotKey] as [HotKeyCombo?]).compactMap { $0 })
+        let existingCombos = Set(rules.map(\.hotKey))
+        let canAdd = !selectedAppToAddFocusRule.isEmpty
+            && !reserved.contains(newAppFocusHotKey)
+            && !existingCombos.contains(newAppFocusHotKey)
+
+        return MD3SettingsCard(title: "应用窗口呼出与聚焦快捷键", p: p) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("按下后：应用未运行则启动；不在前台则唤醒聚焦；已在前台则隐藏。新增时请自行录制快捷键（不可与上方启动器/剪切板快捷键或已有规则重复）。")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(p.onSurfaceMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                HStack(spacing: 8) {
+                    MD3Dropdown(
+                        selection: $selectedAppToAddFocusRule,
+                        options: appOptions,
+                        width: 175
+                    )
+                    HotKeyRecorderButton(combo: $newAppFocusHotKey) { _ in }
+                    Button("添加") {
+                        addAppFocusRule(bundleID: selectedAppToAddFocusRule, combo: newAppFocusHotKey)
+                    }
+                    .buttonStyle(MD3FilledButtonStyle())
+                    .disabled(!canAdd)
+                    Spacer()
+                }
+
+                if reserved.contains(newAppFocusHotKey) || existingCombos.contains(newAppFocusHotKey) {
+                    Text("快捷键 \(newAppFocusHotKey.displayString) 已被占用，请点击上方快捷键胶囊重新录制后再添加。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.warning)
+                }
+
+                if rules.isEmpty {
+                    Text("暂未添加应用呼出规则")
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.onSurfaceMuted)
+                }
+
+                ForEach(Array(rules.enumerated()), id: \.element.id) { index, rule in
+                    if index > 0 { MD3Divider() }
+                    HStack(spacing: 10) {
+                        let info = resolveAppInfo(for: rule.bundleID)
+                        Image(nsImage: info.icon)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: 24, height: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(rule.appName.isEmpty ? info.name : rule.appName)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(p.onSurface)
+                            Text(rule.bundleID)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(p.onSurfaceMuted)
+                        }
+                        Spacer()
+                        HotKeyRecorderButton(combo: Binding(
+                            get: { rule.hotKey },
+                            set: { newCombo in
+                                var next = rules
+                                guard next.indices.contains(index) else { return }
+                                next[index].hotKey = newCombo
+                                store.data.appFocusRules = next
+                                onHotKeysChanged()
+                            }
+                        )) { _ in
+                            onHotKeysChanged()
+                        }
+                        Button {
+                            var next = rules
+                            next.remove(at: index)
+                            store.data.appFocusRules = next
+                            onHotKeysChanged()
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 12))
+                                .foregroundStyle(p.error)
+                        }
+                        .buttonStyle(.plain)
+                        .help("删除此规则")
+                    }
+                }
+
+                if hasFocusHotKeyConflict(rules, reserved: reserved) {
+                    Text("注意：已有规则中存在重复快捷键，重复项不会生效，请修改。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.warning)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    private func hasFocusHotKeyConflict(_ rules: [AppFocusHotKeyRule], reserved: Set<HotKeyCombo>) -> Bool {
+        var seen = reserved
+        for rule in rules {
+            if !seen.insert(rule.hotKey).inserted {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func addAppFocusRule(bundleID: String, combo: HotKeyCombo) {
+        guard !bundleID.isEmpty else { return }
+        let entry = appSearch.apps.first(where: { $0.bundleID == bundleID })
+        let name = entry?.displayName ?? InputSourceManager.appName(for: bundleID)
+        var rules = store.data.resolvedAppFocusRules
+        rules.append(AppFocusHotKeyRule(bundleID: bundleID, appName: name, hotKey: combo))
+        store.data.appFocusRules = rules
+        selectedAppToAddFocusRule = ""
+        onHotKeysChanged()
+    }
+
+    // MARK: - Automation Content (Wi-Fi Speaker Mute & Headset Volume)
+
+    private var wifiMuteEnabledBinding: Binding<Bool> {
+        Binding(
+            get: { store.data.resolvedWifiSpeakerMuteEnabled },
+            set: {
+                store.data.wifiSpeakerMuteEnabled = $0
+                if $0 { wifiSpeaker.ensureLocationPermission() }
+                WiFiSpeakerController.shared.start()
+            }
+        )
+    }
+
+    private var headsetVolumeEnabledBinding: Binding<Bool> {
+        Binding(
+            get: { store.data.resolvedAudioDeviceVolumeEnabled },
+            set: { store.data.audioDeviceVolumeEnabled = $0 }
+        )
+    }
+
+    private func automationContent(_ p: MD3Palette) -> some View {
+        return VStack(alignment: .leading, spacing: 14) {
+            MD3SettingsCard(title: "指定 Wi-Fi 自动静音输出设备", p: p) {
+                MD3SettingsRow(
+                    title: "启用 Wi-Fi 自动静音",
+                    subtitle: "切换 Wi-Fi 时触发，只对下方勾选的输出设备生效；不勾选的设备完全不受影响",
+                    p: p
+                ) {
+                    Toggle("", isOn: wifiMuteEnabledBinding)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .tint(p.primary)
+                }
+
+                MD3Divider()
+
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("当前 Wi-Fi：\(wifiSpeaker.currentSSID ?? "未获取到")")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(p.onSurface)
+                            Text("定位权限：\(wifiSpeaker.locationAuthorized ? "已授权" : (wifiSpeaker.locationDenied ? "已拒绝（需在系统设置中开启）" : "未授权（macOS 读取 SSID 必需）")) · 系统定位服务：\(wifiSpeaker.locationServicesEnabled ? "已开启" : "已关闭")")
+                                .font(.system(size: 11))
+                                .foregroundStyle(p.onSurfaceMuted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        if !wifiSpeaker.locationAuthorized {
+                            Button(wifiSpeaker.locationDenied ? "打开定位设置" : "授权定位") {
+                                wifiSpeaker.ensureLocationPermission()
+                            }
+                            .buttonStyle(MD3FilledButtonStyle())
+                        }
+                    }
+
+                    MD3Divider()
+
+                    HStack {
+                        Text("受控输出设备（可多选，默认仅内建扬声器）")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(p.onSurface)
+                        Spacer()
+                        Button("恢复默认（仅内建）") {
+                            store.data.wifiTargetDeviceUIDs = nil
+                            wifiSpeaker.refreshAvailableDevices()
+                        }
+                        .buttonStyle(MD3OutlinedButtonStyle())
+                    }
+
+                    if wifiSpeaker.availableDevices.isEmpty {
+                        Text("未检测到可用的音频输出设备")
+                            .font(.system(size: 12))
+                            .foregroundStyle(p.onSurfaceMuted)
+                    } else {
+                        ForEach(wifiSpeaker.availableDevices) { device in
+                            Toggle(isOn: Binding(
+                                get: { wifiSpeaker.selectedDeviceUIDs(in: store.data).contains(device.uid) },
+                                set: { checked in
+                                    var current = wifiSpeaker.selectedDeviceUIDs(in: store.data)
+                                    if checked {
+                                        if !current.contains(device.uid) { current.append(device.uid) }
+                                    } else {
+                                        current.removeAll { $0 == device.uid }
+                                    }
+                                    store.data.wifiTargetDeviceUIDs = current
+                                }
+                            )) {
+                                HStack(spacing: 6) {
+                                    Text(device.name)
+                                        .font(.system(size: 12.5))
+                                    Text(device.isBuiltIn ? "内建" : "外接/其他")
+                                        .font(.system(size: 10))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(Capsule().fill(device.isBuiltIn ? p.primaryContainer : p.surfaceContainer))
+                                        .foregroundStyle(device.isBuiltIn ? p.onPrimaryContainer : p.onSurfaceVariant)
+                                }
+                            }
+                            .toggleStyle(.checkbox)
+                            .foregroundStyle(p.onSurface)
+                        }
+                    }
+
+                    MD3Divider()
+
+                    MD3SettingsRow(title: "静音网络 SSID", subtitle: "连入这些 Wi-Fi 时自动静音勾选设备，多个用逗号分隔", p: p) {
+                        TextField("如 Deepvision", text: Binding(
+                            get: { store.data.wifiMuteSSIDs ?? "Deepvision" },
+                            set: { store.data.wifiMuteSSIDs = $0 }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 200)
+                    }
+
+                    MD3SettingsRow(title: "取消静音网络 SSID", subtitle: "连入这些 Wi-Fi 时取消静音；留空则不自动取消静音", p: p) {
+                        TextField("如 Celeus，可留空", text: Binding(
+                            get: { store.data.wifiUnmuteSSIDs ?? "Celeus" },
+                            set: { store.data.wifiUnmuteSSIDs = $0 }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 200)
+                    }
+
+                    MD3SettingsRow(title: "取消静音时恢复音量", subtitle: "0% 表示只取消静音、保持当前音量不变", p: p) {
+                        HStack(spacing: 8) {
+                            Slider(
+                                value: Binding(
+                                    get: { Double(store.data.resolvedWifiRestoreVolume) },
+                                    set: { store.data.wifiRestoreVolume = Int($0.rounded()) }
+                                ),
+                                in: 0...100,
+                                step: 5
+                            )
+                            .frame(width: 130)
+                            Text("\(store.data.resolvedWifiRestoreVolume)%")
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .frame(width: 38, alignment: .trailing)
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        Button("按当前 Wi-Fi 应用一次") {
+                            wifiSpeaker.applyCurrentNetworkRuleNow()
+                        }
+                        .buttonStyle(MD3OutlinedButtonStyle())
+
+                        Button("测试静音勾选设备") {
+                            _ = wifiSpeaker.muteSelectedDevices()
+                            wifiSpeaker.logCurrentState()
+                        }
+                        .buttonStyle(MD3OutlinedButtonStyle())
+
+                        Button("测试取消静音") {
+                            _ = wifiSpeaker.unmuteSelectedDevices(restoreVolume: store.data.resolvedWifiRestoreVolume)
+                            wifiSpeaker.logCurrentState()
+                        }
+                        .buttonStyle(MD3OutlinedButtonStyle())
+
+                        Spacer()
+                    }
+
+                    if !wifiSpeaker.lastActionDescription.isEmpty {
+                        Text(wifiSpeaker.lastActionDescription)
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.success)
+                    }
+                }
+            }
+
+            MD3SettingsCard(title: "耳机 / AirPods 自动音量（迁移自 Hammerspoon）", p: p) {
+                MD3SettingsRow(
+                    title: "连接指定耳机时自动调音量",
+                    subtitle: "当系统默认输出切换为名称包含关键词的设备时，自动设置其输出音量",
+                    p: p
+                ) {
+                    Toggle("", isOn: headsetVolumeEnabledBinding)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .tint(p.primary)
+                }
+
+                MD3Divider()
+
+                MD3SettingsRow(title: "设备名称关键词", subtitle: "默认输出设备名称包含该关键词时触发（不区分大小写）", p: p) {
+                    TextField("如 Celeus AirPods", text: Binding(
+                        get: { store.data.audioDeviceVolumeKeyword ?? "Celeus AirPods" },
+                        set: { store.data.audioDeviceVolumeKeyword = $0 }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 180)
+                }
+
+                MD3SettingsRow(title: "目标音量", subtitle: "耳机连接时自动设定的音量百分比", p: p) {
+                    HStack(spacing: 8) {
+                        Slider(
+                            value: Binding(
+                                get: { Double(store.data.resolvedAudioDeviceVolumeLevel) },
+                                set: { store.data.audioDeviceVolumeLevel = Int($0.rounded()) }
+                            ),
+                            in: 0...100,
+                            step: 5
+                        )
+                        .frame(width: 130)
+                        Text("\(store.data.resolvedAudioDeviceVolumeLevel)%")
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .frame(width: 38, alignment: .trailing)
+                    }
+                }
+            }
+        }
     }
 
     private func inputSourceContent(_ p: MD3Palette) -> some View {
