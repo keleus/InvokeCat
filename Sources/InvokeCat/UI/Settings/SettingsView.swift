@@ -38,7 +38,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .general: return "默认语言、开机启动、辅助功能权限与软件更新"
         case .shortcuts: return "在同一处设置启动器、剪切板、划词和应用窗口的全局快捷键"
         case .inputSource: return "按应用自动切换输入法，并可指定其他应用的默认输入法"
-        case .automation: return "指定 Wi-Fi 下自动静音勾选的输出设备，以及耳机连接自动调节音量"
+        case .automation: return "Wi-Fi 静音、耳机音量自动化，以及隐藏系统保护覆盖灵动岛与回退图标"
         case .cleanMode: return "全屏黑屏并锁定键盘与媒体键，方便擦拭键盘与屏幕"
         case .snippets: return "本地 AES-256-GCM 加密存储银行卡、API Key 与备忘，主启动器可直接搜索"
         case .selection: return "触发方式（悬停 / 点击 / 鼠标长按 / 快捷键）与按应用禁用"
@@ -88,6 +88,7 @@ struct SettingsView: View {
     @ObservedObject var cloudSync = CloudSyncManager.shared
     @ObservedObject var updateManager = UpdateManager.shared
     @ObservedObject var wifiSpeaker = WiFiSpeakerController.shared
+    @ObservedObject var protectionIndicator = ProtectionIndicatorController.shared
     @Binding var selectedTab: SettingsTab
     let onHotKeysChanged: () -> Void
 
@@ -682,6 +683,120 @@ struct SettingsView: View {
         )
     }
 
+    private var protectionAutoHideBinding: Binding<Bool> {
+        Binding(
+            get: { store.data.resolvedProtectionAutoHideLiveActivity },
+            set: { store.data.protectionAutoHideLiveActivity = $0 }
+        )
+    }
+
+    private var protectionMenuIconBinding: Binding<Bool> {
+        Binding(
+            get: { store.data.resolvedProtectionHideMenuBarIcon },
+            set: { store.data.protectionHideMenuBarIcon = $0 }
+        )
+    }
+
+    private func protectionIndicatorCard(_ p: MD3Palette) -> some View {
+        MD3SettingsCard(title: "保护覆盖灵动岛（macOS 27.3+）", p: p) {
+            MD3SettingsRow(
+                title: "自动隐藏保护覆盖灵动岛",
+                subtitle: "隐藏应用使用辅助功能/事件监听时挖孔弹出的系统实时活动胶囊，新出现的应用也会自动隐藏",
+                p: p
+            ) {
+                Toggle("", isOn: protectionAutoHideBinding)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .tint(p.primary)
+            }
+
+            MD3Divider()
+
+            MD3SettingsRow(
+                title: "同时隐藏菜单栏回退图标",
+                subtitle: "隐藏灵动岛后系统会改在菜单栏显示小图标（AXVisualSupportAgent）；开启后将其一并隐藏",
+                p: p
+            ) {
+                Toggle("", isOn: protectionMenuIconBinding)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .tint(p.primary)
+            }
+
+            if !protectionIndicator.statusMessage.isEmpty {
+                Text(protectionIndicator.statusMessage)
+                    .font(MD3Typography.caption)
+                    .foregroundStyle(protectionIndicator.needsUniversalAccessGrant || protectionIndicator.needsControlCenterGrant ? Color.orange : p.onSurfaceMuted)
+            }
+
+            HStack(spacing: 8) {
+                Button("授权灵动岛设置") { protectionIndicator.grantUniversalAccessFileAccess() }
+                    .buttonStyle(MD3OutlinedButtonStyle())
+                    .controlSize(.small)
+                Button("授权菜单栏文件夹") { protectionIndicator.grantControlCenterAccess() }
+                    .buttonStyle(MD3OutlinedButtonStyle())
+                    .controlSize(.small)
+                Button("完全磁盘访问…") { protectionIndicator.openFullDiskAccessSettings() }
+                    .buttonStyle(MD3OutlinedButtonStyle())
+                    .controlSize(.small)
+                Button("应用并刷新") { protectionIndicator.applyFromUser() }
+                    .buttonStyle(MD3OutlinedButtonStyle())
+                    .controlSize(.small)
+            }
+
+            if !protectionIndicator.clients.isEmpty {
+                MD3Divider()
+
+                Text("保护覆盖应用（\(protectionIndicator.clients.count) 个）")
+                    .font(MD3Typography.caption)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(p.onSurfaceMuted)
+
+                ForEach(protectionIndicator.clients) { row in
+                    HStack(spacing: 10) {
+                        if let icon = row.icon {
+                            Image(nsImage: icon)
+                                .resizable()
+                                .frame(width: 20, height: 20)
+                        }
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 6) {
+                                Text(row.name)
+                                    .font(MD3Typography.rowTitle)
+                                    .foregroundStyle(p.onSurface)
+                                if row.isActive {
+                                    Text("活跃")
+                                        .font(.system(size: 9.5))
+                                        .foregroundStyle(p.primary)
+                                }
+                            }
+                            Text(row.detail)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(p.onSurfaceMuted)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        Toggle(
+                            "",
+                            isOn: Binding(
+                                get: { row.isHidden },
+                                set: { protectionIndicator.setClientHidden(row.id, hidden: $0) }
+                            )
+                        )
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .tint(p.primary)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+        .onAppear { protectionIndicator.refreshClients() }
+    }
+
     private func automationContent(_ p: MD3Palette) -> some View {
         return VStack(alignment: .leading, spacing: 14) {
             MD3SettingsCard(title: "指定 Wi-Fi 自动静音输出设备", p: p) {
@@ -900,6 +1015,8 @@ struct SettingsView: View {
                     }
                 }
             }
+
+            protectionIndicatorCard(p)
         }
     }
 

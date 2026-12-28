@@ -386,8 +386,26 @@ public struct AppSettingsData: Codable, Equatable, Sendable {
     public var audioDeviceVolumeEnabled: Bool? = false
     public var audioDeviceVolumeKeyword: String? = "Celeus AirPods"
     public var audioDeviceVolumeLevel: Int? = 30
+    /// Auto-hide macOS 27.3+ Protection Override Live Activity (Dynamic Island pill) for all clients.
+    public var protectionAutoHideLiveActivity: Bool? = false
+    /// Clients whose Live Activity stays visible even while `protectionAutoHideLiveActivity` is on.
+    public var protectionKeepShownClientIDs: [String]? = nil
+    /// Hide the fallback menu bar status item (`AXVisualSupportAgent`) left behind by hidden Live Activities.
+    public var protectionHideMenuBarIcon: Bool? = false
 
     public init() {}
+
+    public var resolvedProtectionAutoHideLiveActivity: Bool {
+        protectionAutoHideLiveActivity ?? false
+    }
+
+    public var resolvedProtectionKeepShownClientIDs: [String] {
+        protectionKeepShownClientIDs ?? []
+    }
+
+    public var resolvedProtectionHideMenuBarIcon: Bool {
+        protectionHideMenuBarIcon ?? false
+    }
 
     public var resolvedAudioDeviceVolumeEnabled: Bool {
         audioDeviceVolumeEnabled ?? false

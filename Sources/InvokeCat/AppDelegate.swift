@@ -40,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Register hotkeys & start local automation BEFORE wireControllers() (which may block on Keychain ACL prompts).
         registerHotKeys()
         WiFiSpeakerController.shared.start()
+        ProtectionIndicatorController.shared.start()
         wireControllers()
 
         // Start core background services
@@ -88,6 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         CloudSyncManager.shared.stop()
         UpdateManager.shared.stop()
         WiFiSpeakerController.shared.stop()
+        ProtectionIndicatorController.shared.stop()
     }
 
     func applicationDidResignActive(_ notification: Notification) {
@@ -366,6 +368,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         toggleSelection.target = self
         toggleSelection.state = settings.selectionEnabled ? .on : .off
         menu.addItem(toggleSelection)
+
+        let toggleIsland = ClosureMenuItem("隐藏保护覆盖灵动岛（系统提示）", checked: settings.resolvedProtectionAutoHideLiveActivity) {
+            AppSettingsStore.shared.data.protectionAutoHideLiveActivity = !(AppSettingsStore.shared.data.resolvedProtectionAutoHideLiveActivity)
+        }
+        menu.addItem(toggleIsland)
 
         let trusted = AccessibilityHelper.isTrusted
         let axItem = NSMenuItem(
