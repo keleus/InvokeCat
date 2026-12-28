@@ -1274,6 +1274,14 @@ final class LauncherViewModel: ObservableObject {
             ),
             (
                 .openSettings(
+                    tab: .hosts,
+                    title: "Hosts 管理",
+                    subtitle: "添加、启用或关闭本机 Hosts 分组"
+                ),
+                ["hosts", "hosts管理", "hosts设置", "主机映射", "域名映射"]
+            ),
+            (
+                .openSettings(
                     tab: .automation,
                     title: "自动化设置",
                     subtitle: "Wi-Fi 自动静音输出设备与耳机自动音量"

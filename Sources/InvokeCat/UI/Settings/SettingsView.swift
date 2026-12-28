@@ -9,6 +9,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case shortcuts
     case inputSource
     case automation
+    case hosts
     case cleanMode
     case snippets
     case selection
@@ -24,6 +25,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .shortcuts: return "快捷键"
         case .inputSource: return "输入法"
         case .automation: return "自动化"
+        case .hosts: return "Hosts 管理"
         case .cleanMode: return "清洁模式"
         case .snippets: return "常用词"
         case .selection: return "划词"
@@ -39,6 +41,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .shortcuts: return "在同一处设置启动器、剪切板、划词和应用窗口的全局快捷键"
         case .inputSource: return "按应用自动切换输入法，并可指定其他应用的默认输入法"
         case .automation: return "Wi-Fi 静音、耳机音量自动化，以及隐藏系统保护覆盖灵动岛与回退图标"
+        case .hosts: return "可同时启用多个分组，修改 /etc/hosts 时需要管理员授权"
         case .cleanMode: return "全屏黑屏并锁定键盘与媒体键，方便擦拭键盘与屏幕"
         case .snippets: return "本地 AES-256-GCM 加密存储银行卡、API Key 与备忘，主启动器可直接搜索"
         case .selection: return "触发方式（悬停 / 点击 / 鼠标长按 / 快捷键）与按应用禁用"
@@ -54,6 +57,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .shortcuts: return "command"
         case .inputSource: return "keyboard"
         case .automation: return "bolt"
+        case .hosts: return "network"
         case .cleanMode: return "sparkles"
         case .snippets: return "lock.shield"
         case .selection: return "cursorarrow.click.2"
@@ -69,6 +73,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         case .shortcuts: return "command.circle.fill"
         case .inputSource: return "keyboard.fill"
         case .automation: return "bolt.fill"
+        case .hosts: return "network"
         case .cleanMode: return "sparkles"
         case .snippets: return "lock.shield.fill"
         case .selection: return "cursorarrow.click.2"
@@ -218,11 +223,14 @@ struct SettingsView: View {
             .padding(.horizontal, 12)
             .padding(.bottom, 14)
 
-            ForEach(SettingsTab.allCases) { tab in
-                drawerItem(tab, p: p)
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(SettingsTab.allCases) { tab in
+                        drawerItem(tab, p: p)
+                    }
+                }
             }
-
-            Spacer()
+            .scrollBounceBehavior(.basedOnSize)
 
             HStack(spacing: 6) {
                 Circle()
@@ -308,6 +316,7 @@ struct SettingsView: View {
                 )
             case .inputSource: settingsPage { inputSourceContent(p) }
             case .automation: settingsPage { automationContent(p) }
+            case .hosts: settingsPage { HostsSettingsView(p: p) }
             case .cleanMode: settingsPage { cleanModeContent(p) }
             case .snippets: settingsPage { snippetsContent(p) }
             case .selection: settingsPage { selectionContent(p) }
@@ -2715,7 +2724,7 @@ struct SettingsView: View {
 
 // MARK: - Material Design 3 Settings Card Components
 
-private struct MD3SettingsCard<Content: View>: View {
+struct MD3SettingsCard<Content: View>: View {
     let title: String
     let p: MD3Palette
     @ViewBuilder let content: Content
