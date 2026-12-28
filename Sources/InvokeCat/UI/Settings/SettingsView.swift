@@ -604,14 +604,49 @@ struct SettingsView: View {
             HStack(spacing: 8) {
                 TextField(placeholder, text: input)
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 230)
+                    .frame(width: 210)
                     .onSubmit {
                         if canAddSSIDs(input.wrappedValue, existing: ssids) { onAdd() }
                     }
+                Menu {
+                    if wifiSpeaker.nearbySSIDs.isEmpty {
+                        Text(wifiSpeaker.isScanningWiFi ? "正在扫描附近 Wi-Fi…" : "暂无扫描结果，可点右侧刷新")
+                    } else {
+                        ForEach(wifiSpeaker.nearbySSIDs, id: \.self) { ssid in
+                            let alreadyAdded = ssids.contains(ssid)
+                            let label = alreadyAdded
+                                ? "\(ssid)（已添加）"
+                                : (ssid == wifiSpeaker.currentSSID ? "\(ssid)（当前连接）" : ssid)
+                            Button(label) {
+                                input.wrappedValue = ssid
+                                onAdd()
+                            }
+                            .disabled(alreadyAdded)
+                        }
+                    }
+                } label: {
+                    Text(wifiSpeaker.isScanningWiFi ? "扫描中…" : "附近网络")
+                }
+                .fixedSize()
+                .disabled(wifiSpeaker.isScanningWiFi)
+                Button {
+                    wifiSpeaker.scanNearbySSIDs()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(MD3OutlinedButtonStyle())
+                .disabled(wifiSpeaker.isScanningWiFi)
+                .help("刷新附近扫描到的 Wi-Fi 列表")
                 Button("添加") { onAdd() }
                     .buttonStyle(MD3OutlinedButtonStyle())
                     .disabled(!canAddSSIDs(input.wrappedValue, existing: ssids))
                 Spacer()
+            }
+
+            if wifiSpeaker.isScanningWiFi || !wifiSpeaker.nearbyScanHint.isEmpty {
+                Text(wifiSpeaker.isScanningWiFi ? "正在扫描附近 Wi-Fi…" : wifiSpeaker.nearbyScanHint)
+                    .font(MD3Typography.caption)
+                    .foregroundStyle(p.onSurfaceMuted)
             }
 
             if ssids.isEmpty {
@@ -886,9 +921,9 @@ struct SettingsView: View {
 
                     ssidRuleEditor(
                         title: "静音网络 SSID",
-                        subtitle: "连入列表中的任一 Wi-Fi 时自动静音勾选设备",
+                        subtitle: "连入列表中的任一 Wi-Fi 时自动静音勾选设备；可从附近网络选择或手动输入",
                         emptyHint: "暂未添加静音网络，不会在任何 Wi-Fi 下自动静音",
-                        placeholder: "输入 Wi-Fi 名称（SSID）",
+                        placeholder: "输入 SSID，或点「附近网络」选择",
                         ssids: AppSettingsData.parseSSIDList(store.data.wifiMuteSSIDs ?? ""),
                         input: $newMuteSSID,
                         onAdd: {
@@ -911,7 +946,7 @@ struct SettingsView: View {
                         title: "取消静音网络 SSID",
                         subtitle: "连入列表中的任一 Wi-Fi 时取消静音；不添加则不会自动取消静音",
                         emptyHint: "暂未添加取消静音网络（不会自动取消静音）",
-                        placeholder: "输入 Wi-Fi 名称（SSID）",
+                        placeholder: "输入 SSID，或点「附近网络」选择",
                         ssids: AppSettingsData.parseSSIDList(store.data.wifiUnmuteSSIDs ?? ""),
                         input: $newUnmuteSSID,
                         onAdd: {
@@ -1017,6 +1052,11 @@ struct SettingsView: View {
             }
 
             protectionIndicatorCard(p)
+        }
+        .onAppear {
+            if wifiSpeaker.nearbySSIDs.isEmpty {
+                wifiSpeaker.scanNearbySSIDs()
+            }
         }
     }
 

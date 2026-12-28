@@ -29,6 +29,9 @@ final class WiFiSpeakerController: NSObject, ObservableObject {
     @Published private(set) var locationAuthorized: Bool = false
     @Published private(set) var locationDenied: Bool = false
     @Published private(set) var locationServicesEnabled: Bool = true
+    @Published private(set) var nearbySSIDs: [String] = []
+    @Published private(set) var isScanningWiFi = false
+    @Published private(set) var nearbyScanHint: String = ""
     @Published private(set) var availableDevices: [OutputDeviceOption] = []
     @Published private(set) var lastActionDescription: String = ""
 
@@ -132,6 +135,42 @@ final class WiFiSpeakerController: NSObject, ObservableObject {
     func openLocationSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices") {
             NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// Scans nearby Wi-Fi networks for the Settings SSID picker. Never triggers a location permission prompt;
+    /// callers surface `nearbyScanHint` when location access is missing or nothing was found.
+    func scanNearbySSIDs() {
+        guard !isScanningWiFi else { return }
+        refreshLocationStatus()
+        guard locationAuthorized else {
+            nearbyScanHint = "扫描附近 Wi-Fi 需要先授权定位权限；也可以直接手动输入 SSID"
+            return
+        }
+        isScanningWiFi = true
+        nearbyScanHint = ""
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var entries: [(ssid: String, rssi: Int)] = []
+            var failed = false
+            do {
+                let networks = try CWWiFiClient.shared().interface()?.scanForNetworks(withSSID: nil) ?? []
+                for network in networks {
+                    if let ssid = network.ssid, !ssid.isEmpty {
+                        entries.append((ssid: ssid, rssi: network.rssiValue))
+                    }
+                }
+            } catch {
+                failed = true
+            }
+            let sorted = AppSettingsData.sortedUniqueScannedSSIDs(entries)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isScanningWiFi = false
+                self.nearbySSIDs = sorted
+                if failed || sorted.isEmpty {
+                    self.nearbyScanHint = "未扫描到附近 Wi-Fi，可点击刷新重试，或直接手动输入"
+                }
+            }
         }
     }
 

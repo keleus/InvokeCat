@@ -1753,6 +1753,21 @@ final class InvokeCatCoreTests: XCTestCase {
         XCTAssertEqual(AppSettingsData.parseSSIDList(""), [])
     }
 
+    func testScannedSSIDsSortedByStrongestSignalAndDeduplicated() {
+        let entries = [
+            (ssid: "Cafe-Guest", rssi: -70),
+            (ssid: "HomeWiFi", rssi: -50),
+            (ssid: "HomeWiFi", rssi: -40), // stronger duplicate
+            (ssid: "Neighbor5G", rssi: -50),
+            (ssid: "", rssi: -10) // hidden/empty SSID ignored
+        ]
+        XCTAssertEqual(
+            AppSettingsData.sortedUniqueScannedSSIDs(entries),
+            ["HomeWiFi", "Neighbor5G", "Cafe-Guest"]
+        )
+        XCTAssertTrue(AppSettingsData.sortedUniqueScannedSSIDs([]).isEmpty)
+    }
+
     func testLauncherRankingPolicyDemotesBuiltInsBelowApps() {
         // Exact keyword "设置" (1000) for InvokeCat settings must lose to a System Settings app match (~714 + boost).
         let settingsScore = LauncherRankingPolicy.adjustedSettingsScore(rawScore: 1000, usageBoost: 200)

@@ -439,6 +439,21 @@ public struct AppSettingsData: Codable, Equatable, Sendable {
         min(100, max(0, wifiRestoreVolume ?? 50))
     }
 
+    /// Deduplicates scanned SSIDs keeping each SSID's strongest RSSI, ordered by signal strength then name.
+    public static func sortedUniqueScannedSSIDs(_ entries: [(ssid: String, rssi: Int)]) -> [String] {
+        var bestRSSI: [String: Int] = [:]
+        for entry in entries where !entry.ssid.isEmpty {
+            if entry.rssi > (bestRSSI[entry.ssid] ?? Int.min) {
+                bestRSSI[entry.ssid] = entry.rssi
+            }
+        }
+        return bestRSSI.keys.sorted { lhs, rhs in
+            let l = bestRSSI[lhs] ?? Int.min
+            let r = bestRSSI[rhs] ?? Int.min
+            return l != r ? l > r : lhs.localizedStandardCompare(rhs) == .orderedAscending
+        }
+    }
+
     public static func parseSSIDList(_ raw: String) -> [String] {
         raw.split(whereSeparator: { $0 == "," || $0 == "，" || $0 == "\n" || $0 == ";" || $0 == "；" })
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
