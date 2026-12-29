@@ -715,7 +715,6 @@ struct SettingsView: View {
             set: {
                 store.data.wifiSpeakerMuteEnabled = $0
                 if $0 { wifiSpeaker.ensureLocationPermission() }
-                WiFiSpeakerController.shared.start()
             }
         )
     }
@@ -846,7 +845,7 @@ struct SettingsView: View {
             MD3SettingsCard(title: "指定 Wi-Fi 自动静音输出设备", p: p) {
                 MD3SettingsRow(
                     title: "启用 Wi-Fi 自动静音",
-                    subtitle: "切换 Wi-Fi 时触发，只对下方勾选的输出设备生效；不勾选的设备完全不受影响",
+                    subtitle: "连接 Wi-Fi 时自动应用一次。启动应用、开启功能或添加当前网络时也会匹配，只影响勾选的输出设备",
                     p: p
                 ) {
                     Toggle("", isOn: wifiMuteEnabledBinding)

@@ -37,8 +37,9 @@ final class WiFiSpeakerController: NSObject, ObservableObject {
 
     private let locationManager = CLLocationManager()
     private var pollTimer: Timer?
-    private var lastSSID: String?
-    private var hasBaselineSSID = false
+    private let wifiClient = CWWiFiClient.shared()
+    private var isMonitoringWiFi = false
+    private var wifiRule = WiFiAudioRuleState()
     private var lastDefaultOutputName: String?
     private var hasBaselineDefaultOutput = false
     private var cancellables = Set<AnyCancellable>()
@@ -48,29 +49,28 @@ final class WiFiSpeakerController: NSObject, ObservableObject {
         locationManager.delegate = self
         refreshLocationStatus()
         refreshAvailableDevices()
-
-        AppSettingsStore.shared.$data
-            .sink { [weak self] _ in
-                self?.syncConfiguration(starting: false)
-            }
-            .store(in: &cancellables)
-    }
-
-    deinit {
-        pollTimer?.invalidate()
     }
 
     func start() {
-        refreshLocationStatus()
-        refreshAvailableDevices()
-        syncConfiguration(starting: false)
-        if pollTimer == nil {
-            pollTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
-                Task { @MainActor in
-                    self?.poll()
-                }
+        guard pollTimer == nil else { return }
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.poll()
             }
         }
+
+        AppSettingsStore.shared.$data
+            .removeDuplicates {
+                $0.resolvedWifiSpeakerMuteEnabled == $1.resolvedWifiSpeakerMuteEnabled &&
+                $0.wifiMuteSSIDs == $1.wifiMuteSSIDs &&
+                $0.wifiUnmuteSSIDs == $1.wifiUnmuteSSIDs
+            }
+            .dropFirst()
+            // @Published emits before the store commits the new value.
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshWiFi() }
+            .store(in: &cancellables)
+
         poll()
         logCurrentState()
     }
@@ -78,7 +78,10 @@ final class WiFiSpeakerController: NSObject, ObservableObject {
     func stop() {
         pollTimer?.invalidate()
         pollTimer = nil
-        locationManager.stopUpdatingLocation()
+        cancellables.removeAll()
+        setWiFiMonitoring(false)
+        wifiRule = WiFiAudioRuleState()
+        currentSSID = nil
     }
 
     func logCurrentState() {
@@ -88,16 +91,24 @@ final class WiFiSpeakerController: NSObject, ObservableObject {
         Self.logger.notice("AudioAutomation state: locationAuthorized=\(self.locationAuthorized) locationDenied=\(self.locationDenied) ssid=\(self.currentSSID ?? "nil") targetDevices=\(names, privacy: .public) wifiEnabled=\(settings.resolvedWifiSpeakerMuteEnabled)")
     }
 
-    private func syncConfiguration(starting: Bool) {
-        let wifiEnabled = AppSettingsStore.shared.data.resolvedWifiSpeakerMuteEnabled
-        if wifiEnabled, locationAuthorized {
+    private func setWiFiMonitoring(_ enabled: Bool) {
+        guard enabled != isMonitoringWiFi else { return }
+        isMonitoringWiFi = enabled
+        if enabled {
             locationManager.desiredAccuracy = kCLLocationAccuracyKilometer
             locationManager.startUpdatingLocation()
-        } else {
-            locationManager.stopUpdatingLocation()
-            if !wifiEnabled, currentSSID != nil {
-                currentSSID = nil
+            wifiClient.delegate = self
+            for event in [CWEventType.ssidDidChange, .linkDidChange] {
+                do {
+                    try wifiClient.startMonitoringEvent(with: event)
+                } catch {
+                    Self.logger.error("Wi-Fi event registration failed (\(event.rawValue)); polling remains active: \(error.localizedDescription)")
+                }
             }
+        } else {
+            try? wifiClient.stopMonitoringAllEvents()
+            wifiClient.delegate = nil
+            locationManager.stopUpdatingLocation()
         }
     }
 
@@ -175,64 +186,54 @@ final class WiFiSpeakerController: NSObject, ObservableObject {
     }
 
     private func poll() {
+        guard pollTimer != nil else { return }
         refreshAvailableDevices()
         refreshLocationStatus()
-
-        if locationAuthorized, AppSettingsStore.shared.data.resolvedWifiSpeakerMuteEnabled {
-            let ssid = CWWiFiClient.shared().interface()?.ssid()
-            if currentSSID != ssid { currentSSID = ssid }
-
-            if !hasBaselineSSID {
-                if ssid != nil {
-                    hasBaselineSSID = true
-                    lastSSID = ssid
-                }
-            } else if ssid != lastSSID {
-                let previous = lastSSID
-                lastSSID = ssid
-                if AppSettingsStore.shared.data.resolvedWifiSpeakerMuteEnabled {
-                    evaluateSSIDTransition(from: previous, to: ssid)
-                }
-            }
-        }
-
+        refreshWiFi()
         pollDefaultOutputDeviceVolumeRule()
     }
 
-    private func evaluateSSIDTransition(from oldSSID: String?, to newSSID: String?) {
-        guard let ssid = newSSID, !ssid.isEmpty, oldSSID != ssid else { return }
+    private func refreshWiFi(manual: Bool = false) {
+        guard pollTimer != nil else { return }
         let settings = AppSettingsStore.shared.data
-        if settings.resolvedWifiMuteSSIDs.contains(ssid) {
+        let enabled = settings.resolvedWifiSpeakerMuteEnabled && locationServicesEnabled && locationAuthorized
+        setWiFiMonitoring(enabled)
+        let ssid = enabled ? wifiClient.interface()?.ssid() : nil
+        if currentSSID != ssid { currentSSID = ssid }
+
+        let action = wifiRule.update(ssid: ssid, settings: settings, manual: manual)
+        guard let ssid, !ssid.isEmpty else {
+            if manual {
+                lastActionDescription = "未获取到 Wi-Fi 名称，请确认已启用自动静音、连接 Wi-Fi 并授予定位权限"
+            }
+            return
+        }
+
+        let prefix = manual ? "手动应用" : "自动应用"
+        switch action {
+        case .mute:
             let count = muteSelectedDevices()
             lastActionDescription = count > 0
-                ? "已进入 \(ssid)：已静音 \(count) 个勾选的输出设备"
-                : "已进入 \(ssid)，但勾选的输出设备当前未连接"
-            Self.logger.notice("Wi-Fi mute triggered on \(ssid): muted \(count) devices")
-        } else if settings.resolvedWifiUnmuteSSIDs.contains(ssid) {
+                ? "\(prefix) \(ssid)：已静音 \(count) 个勾选的输出设备"
+                : "\(prefix) \(ssid)，但勾选的输出设备当前未连接"
+            Self.logger.notice("Wi-Fi mute on \(ssid), manual=\(manual), devices=\(count)")
+        case .unmute:
             let count = unmuteSelectedDevices(restoreVolume: settings.resolvedWifiRestoreVolume)
             lastActionDescription = count > 0
-                ? "已进入 \(ssid)：已取消静音 \(count) 个设备"
-                : "已进入 \(ssid)，但勾选的输出设备当前未连接"
-            Self.logger.notice("Wi-Fi unmute triggered on \(ssid): unmuted \(count) devices")
+                ? "\(prefix) \(ssid)：已取消静音 \(count) 个设备"
+                : "\(prefix) \(ssid)，但勾选的输出设备当前未连接"
+            Self.logger.notice("Wi-Fi unmute on \(ssid), manual=\(manual), devices=\(count)")
+        case nil:
+            if manual {
+                lastActionDescription = "当前网络 \(ssid) 不在静音或恢复列表中，未做改动"
+            }
         }
     }
 
     func applyCurrentNetworkRuleNow() {
-        poll()
-        let settings = AppSettingsStore.shared.data
-        guard let ssid = currentSSID else {
-            lastActionDescription = "当前未获取到 Wi-Fi 名称（请确认 Wi-Fi 已连接且已授予定位权限）"
-            return
-        }
-        if settings.resolvedWifiMuteSSIDs.contains(ssid) {
-            let count = muteSelectedDevices()
-            lastActionDescription = count > 0 ? "当前网络 \(ssid)：已静音 \(count) 个勾选设备" : "勾选的输出设备当前未连接"
-        } else if settings.resolvedWifiUnmuteSSIDs.contains(ssid) {
-            let count = unmuteSelectedDevices(restoreVolume: settings.resolvedWifiRestoreVolume)
-            lastActionDescription = count > 0 ? "当前网络 \(ssid)：已取消静音 \(count) 个勾选设备" : "勾选的输出设备当前未连接"
-        } else {
-            lastActionDescription = "当前网络 \(ssid) 不在静音或恢复列表中，未做改动"
-        }
+        refreshAvailableDevices()
+        refreshLocationStatus()
+        refreshWiFi(manual: true)
     }
 
     // MARK: - AirPods / Headset Auto Volume
@@ -425,16 +426,21 @@ final class WiFiSpeakerController: NSObject, ObservableObject {
     }
 }
 
+extension WiFiSpeakerController: CWEventDelegate {
+    nonisolated func ssidDidChangeForWiFiInterface(withName interfaceName: String) {
+        Task { @MainActor in self.refreshWiFi() }
+    }
+
+    nonisolated func linkDidChangeForWiFiInterface(withName interfaceName: String) {
+        Task { @MainActor in self.refreshWiFi() }
+    }
+}
+
 extension WiFiSpeakerController: CLLocationManagerDelegate {
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         Task { @MainActor in
             self.refreshLocationStatus()
-            if self.locationAuthorized && AppSettingsStore.shared.data.resolvedWifiSpeakerMuteEnabled {
-                self.locationManager.desiredAccuracy = kCLLocationAccuracyKilometer
-                self.locationManager.startUpdatingLocation()
-                self.hasBaselineSSID = false
-                self.poll()
-            }
+            self.refreshWiFi()
             self.logCurrentState()
         }
     }
